@@ -116,6 +116,48 @@ test('full quality repeats the kept commands at the chosen size, with the soundt
   assert.equal(Number(probe(path.join(dir, 'renders', 'tall film-opening-360p.mp4'))[0].nb_frames), 21);
 });
 
+const rendered = async () => { for (let i = 0; i < 200; i++) { await settle(100); const { final } = state(); if (final && final.state !== 'rendering') return final; } throw new Error('never finished'); };
+
+test('one frame at full quality is that exact frame, from any command', async () => {
+  await web('/frame', { height: 720, clip: 'middle', local: 17 });
+  const whole = await rendered();
+  assert.equal(whole.state, 'done', whole.error);
+  assert.equal(whole.file, `tall film-frame-${state().timeline.segs.find((s) => s.id === 'middle').start + 17}-720p.png`);
+  const [picture] = probe(whole.path);
+  assert.deepEqual([picture.width, picture.height], [720, 1280]);
+  near(grey(whole.path, 0), 40 + 17 * 4);
+
+  // A command that can make a frame alone is asked for just that one.
+  fs.writeFileSync(path.join(dir, 'one.mjs'), `import { execFileSync } from 'node:child_process';
+    const [out, w, h, fps, frame] = process.argv.slice(2);
+    const lum = frame === 'all' ? '20+N*4' : 200 + Number(frame);
+    execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'nullsrc=s=' + w + 'x' + h + ':r=' + fps + ':d=0.5,geq=lum=' + lum + ':cb=128:cr=128', ...(frame === 'all' ? ['-pix_fmt', 'yuv420p', '-crf', '4'] : ['-frames:v', '1']), out]);`);
+  assert.equal((await cli('render', 'end', '--', process.execPath, 'one.mjs', '{out}', '{width}', '{height}', '{fps}', '{frame}')).code, 0);
+  await web('/frame', { height: 360, clip: 'end', local: 3 });
+  const alone = await rendered();
+  assert.equal(alone.state, 'done', alone.error);
+  near(grey(alone.path, 0), 203);
+  assert.equal((await web('/frame', { height: 360, clip: 'end', local: 999 })).status, 400);
+});
+
+test('changing the preview quality keeps the video, its frames, and what is out of date', async () => {
+  fs.writeFileSync(spec, fs.readFileSync(spec, 'utf8').replace('- opening', '- opening, slower'));
+  await settle(500);
+  const was = state().timeline;
+  assert.match((await cli('status')).text, /opening, slower" {2}OUT OF DATE/);
+  assert.equal((await web('/settings', { preview: 5000 })).status, 400);
+  await web('/settings', { preview: 240, full: 1440, jobs: 3 });
+  for (let i = 0; i < 200; i++) { await settle(100); const s = state(); if (Object.values(s.clips).every((c) => c.short === 240) && !/rendering|queued/.test((await cli('status')).text)) break; }
+  const now = state();
+  assert.deepEqual([now.preview, now.full, now.jobs], [240, 1440, 3]);
+  assert.deepEqual(now.timeline.segs.map((s) => [s.id, s.start, s.frames]), was.segs.map((s) => [s.id, s.start, s.frames]));
+  const [picture] = probe(preview());
+  assert.deepEqual([picture.width, picture.height, Number(picture.nb_frames)], [240, 426, was.total]);
+  const seg = now.timeline.segs.find((s) => s.id === 'middle');
+  near(grey(preview(), seg.start + 17), 40 + 17 * 4);
+  assert.match((await cli('status')).text, /opening, slower" {2}OUT OF DATE/);
+});
+
 test('other websites cannot reach it', async () => {
   const r = await fetch(`http://127.0.0.1:${port}/prompts`, { method: 'POST', headers: { origin: 'http://evil.example', 'content-type': 'application/json' }, body: '{"node":"video","text":"x"}' });
   assert.equal(r.status, 403);

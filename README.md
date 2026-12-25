@@ -64,6 +64,8 @@ Headings then nested lists is a good default, but one sentence is a valid spec. 
 - **Prompts**: aimed at the exact frame by default. Click a higher level above the text box to widen it. Save them up and *Send all*, or *Send now*.
 - **Spec edits**: edit the file in any editor. The change shows up beside your prompts, and goes to the agent when you send it.
 - **Render**: full quality at the size you pick, for the whole video or one part. It repeats the commands the agent used, so it does not need the agent.
+- **Render frame**: the frame you are on at full quality, shown in place and saved. It takes seconds if the part's command can make a single frame, and otherwise as long as the whole part.
+- **Settings**: preview quality, full quality, and how many parts render at once.
 
 | Key | |
 | --- | --- |
@@ -88,7 +90,7 @@ If a prompt clearly adds to the spec or contradicts it, the agent makes the smal
 | `capture.mjs` | any web page to exact video frames |
 | `ui/` | the app |
 
-Working files go in `.videospec/` next to the spec, and finished videos in `renders/`. Run the tests with `node --test`.
+Working files go in `.videospec/` next to the spec, and finished videos and frames in `renders/`. Run the tests with `node --test`.
 
 ## License
 

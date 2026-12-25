@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 // Turns a web page into a video, frame by exact frame, with the Chrome or Edge already installed.
 //
-//   node capture.mjs page.html --out {out} --width {width} --height {height} --fps {fps} [--quality {quality}] [--any key=value]
+//   node capture.mjs page.html --out {out} --width {width} --height {height} --fps {fps} [--quality {quality}] [--frame {frame}] [--any key=value]
 //
 // The page sets:   window.duration = 4                      seconds
 //                  window.renderAt = (t) => canvas          draw the moment t; may be async
 //                  window.renderSound = (audio) => {}       optional: its sound, on the same clock. `audio` is an
 //                                                           OfflineAudioContext as long as the clip; may be async
+// With --frame and a number, --out is a .png of that one frame.
 // Return the canvas when the whole picture is one canvas (fast). Return nothing to screenshot the page.
 // Every flag is also in the page's URL query, so one page can hold many scenes: --scene storm
 import http from 'node:http';
@@ -23,6 +24,7 @@ if (!page || !flags.out) { console.error('capture.mjs page.html --out file.mp4 [
 page = path.resolve(page);
 const root = path.resolve(flags.root ?? path.dirname(page)); // served to the page; widen it to reach shared files
 const [width, height, fps] = [flags.width, flags.height, flags.fps].map(Number);
+const one = /^\d+$/.test(flags.frame ?? '') ? Number(flags.frame) : null;
 
 const pf = [process.env['PROGRAMFILES'], process.env['PROGRAMFILES(X86)'], process.env.LOCALAPPDATA].filter(Boolean);
 const browser = [
@@ -99,6 +101,7 @@ try {
 
   const query = new URLSearchParams(flags);
   query.delete('out');
+  query.delete('frame');
   const url = `http://127.0.0.1:${files.address().port}/${path.relative(root, page).split(path.sep).map(encodeURIComponent).join('/')}?${query}`;
   const open = async () => {
     const { targetId } = await call('Target.createTarget', { url: 'about:blank', newWindow: true, width, height });
@@ -115,53 +118,59 @@ try {
 
   const first = await open();
   const total = Math.max(1, Math.round((await run(first, 'window.duration')) * fps));
-  const tabs = [first, ...(await Promise.all(Array.from({ length: Math.min(Number(flags.tabs), total) - 1 }, open)))];
-
-  const bytes = await run(first, `(async () => {
-    if (!window.renderSound) return 0;
-    const audio = new OfflineAudioContext(2, Math.round(${total} / ${fps} * 48000), 48000);
-    await window.renderSound(audio);
-    const made = await audio.startRendering(), l = made.getChannelData(0), r = made.getChannelData(1), both = new Float32Array(l.length * 2);
-    for (let i = 0; i < l.length; i++) { both[i * 2] = l[i]; both[i * 2 + 1] = r[i]; }
-    return (window.__sound = new Blob([both])).size;
-  })()`);
-  const tone = `${flags.out}.f32`;
-  if (bytes) {
-    fs.writeFileSync(tone, '');
-    for (let at = 0; at < bytes; at += 6e6) fs.appendFileSync(tone, Buffer.from(await run(first, `new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(r.result.split(',')[1]); r.readAsDataURL(window.__sound.slice(${at}, ${at + 6e6})); })`), 'base64'));
-  }
-
   const type = flags.quality === 'final' ? 'png' : 'jpeg';
-  const encoder = spawn(process.env.FFMPEG || 'ffmpeg', ['-hide_banner', '-v', 'error', '-y', '-f', 'image2pipe', '-framerate', String(fps), '-c:v', type === 'png' ? 'png' : 'mjpeg', '-i', '-',
-    ...(bytes ? ['-f', 'f32le', '-ar', '48000', '-ac', '2', '-i', tone, '-map', '0:v', '-map', '1:a', '-c:a', 'alac'] : []), '-c:v', 'libx264', '-preset', 'veryfast',
-    '-crf', flags.quality === 'final' ? '6' : '14', '-vf', `scale=${width}:${height}:out_color_matrix=bt709:out_range=tv,format=yuv420p`, '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', flags.out], { stdio: ['pipe', 'inherit', 'inherit'] });
-  const encoded = new Promise((r, j) => encoder.on('close', (c) => (c ? j(new Error('ffmpeg failed')) : r())));
-  encoded.catch(() => {});
-  encoder.stdin.on('error', () => {});
-  let full = null; // set while the encoder is catching up
+  const shoot = async (tab, i, type) => {
+    let data = await run(tab, `(async () => { const c = await window.renderAt(${i} / ${fps}, ${i}); return c?.toDataURL ? c.toDataURL('image/${type}', .96).split(',')[1] : null; })()`);
+    data ??= (await call('Page.captureScreenshot', { format: type, ...(type === 'jpeg' ? { quality: 96 } : {}), optimizeForSpeed: true }, tab)).data;
+    return Buffer.from(data, 'base64');
+  };
+  if (one !== null) fs.writeFileSync(flags.out, await shoot(first, Math.min(one, total - 1), 'png'));
+  else {
+    const tabs = [first, ...(await Promise.all(Array.from({ length: Math.min(Number(flags.tabs), total) - 1 }, open)))];
 
-  // Tabs take frames as they come free; frames go to the encoder in order.
-  const ready = new Map();
-  let next = 0, written = 0;
-  await Promise.all(tabs.map(async (tab) => {
-    while (next < total) {
-      if (full) { await Promise.race([full, encoded]); continue; }
-      if (next - written > 48) { await new Promise((r) => setTimeout(r, 4)); continue; }
-      const i = next++;
-      let data = await run(tab, `(async () => { const c = await window.renderAt(${i} / ${fps}, ${i}); return c?.toDataURL ? c.toDataURL('image/${type}', .96).split(',')[1] : null; })()`);
-      data ??= (await call('Page.captureScreenshot', { format: type, ...(type === 'jpeg' ? { quality: 96 } : {}), optimizeForSpeed: true }, tab)).data;
-      ready.set(i, Buffer.from(data, 'base64'));
-      while (ready.has(written)) {
-        const frame = ready.get(written);
-        ready.delete(written++);
-        if (!encoder.stdin.write(frame)) full ??= new Promise((r) => encoder.stdin.once('drain', () => { full = null; r(); }));
-      }
-      console.log(`${written}/${total}`);
+    const bytes = await run(first, `(async () => {
+      if (!window.renderSound) return 0;
+      const audio = new OfflineAudioContext(2, Math.round(${total} / ${fps} * 48000), 48000);
+      await window.renderSound(audio);
+      const made = await audio.startRendering(), l = made.getChannelData(0), r = made.getChannelData(1), both = new Float32Array(l.length * 2);
+      for (let i = 0; i < l.length; i++) { both[i * 2] = l[i]; both[i * 2 + 1] = r[i]; }
+      return (window.__sound = new Blob([both])).size;
+    })()`);
+    const tone = `${flags.out}.f32`;
+    if (bytes) {
+      fs.writeFileSync(tone, '');
+      for (let at = 0; at < bytes; at += 6e6) fs.appendFileSync(tone, Buffer.from(await run(first, `new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(r.result.split(',')[1]); r.readAsDataURL(window.__sound.slice(${at}, ${at + 6e6})); })`), 'base64'));
     }
-  }));
-  encoder.stdin.end();
-  await encoded;
-  fs.rmSync(tone, { force: true });
+
+    const encoder = spawn(process.env.FFMPEG || 'ffmpeg', ['-hide_banner', '-v', 'error', '-y', '-f', 'image2pipe', '-framerate', String(fps), '-c:v', type === 'png' ? 'png' : 'mjpeg', '-i', '-',
+      ...(bytes ? ['-f', 'f32le', '-ar', '48000', '-ac', '2', '-i', tone, '-map', '0:v', '-map', '1:a', '-c:a', 'alac'] : []), '-c:v', 'libx264', '-preset', 'veryfast',
+      '-crf', flags.quality === 'final' ? '6' : '14', '-vf', `scale=${width}:${height}:out_color_matrix=bt709:out_range=tv,format=yuv420p`, '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', flags.out], { stdio: ['pipe', 'inherit', 'inherit'] });
+    const encoded = new Promise((r, j) => encoder.on('close', (c) => (c ? j(new Error('ffmpeg failed')) : r())));
+    encoded.catch(() => {});
+    encoder.stdin.on('error', () => {});
+    let full = null; // set while the encoder is catching up
+
+    // Tabs take frames as they come free; frames go to the encoder in order.
+    const ready = new Map();
+    let next = 0, written = 0;
+    await Promise.all(tabs.map(async (tab) => {
+      while (next < total) {
+        if (full) { await Promise.race([full, encoded]); continue; }
+        if (next - written > 48) { await new Promise((r) => setTimeout(r, 4)); continue; }
+        const i = next++;
+        ready.set(i, await shoot(tab, i, type));
+        while (ready.has(written)) {
+          const frame = ready.get(written);
+          ready.delete(written++);
+          if (!encoder.stdin.write(frame)) full ??= new Promise((r) => encoder.stdin.once('drain', () => { full = null; r(); }));
+        }
+        console.log(`${written}/${total}`);
+      }
+    }));
+    encoder.stdin.end();
+    await encoded;
+    fs.rmSync(tone, { force: true });
+  }
   if (said.length) console.log([...new Set(said)].slice(0, 10).join('\n'));
   await close();
 } catch (e) {

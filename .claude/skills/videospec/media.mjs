@@ -45,14 +45,24 @@ async function probe(file) {
   return { video: streams.find((s) => s.codec_type === 'video'), audio: streams.some((s) => s.codec_type === 'audio') };
 }
 
+const fitted = ({ width, height, fps }, how = '') => `fps=${fps},scale=${width}:${height}:force_original_aspect_ratio=decrease:flags=lanczos${how},pad=${width}:${height}:-1:-1,setsar=1`;
+
+/** One frame of what a render command produced, counted as `ingest` counts them, as a full quality image. */
+export async function picture(source, frame, out, { signal, ...size }) {
+  await fs.rm(out, { force: true });
+  await ffmpeg(['-i', source, '-map', '0:v:0', '-vf', `${fitted(size)},select=eq(n\\,${frame})`, '-fps_mode', 'passthrough', '-frames:v', '1', '-update', '1', out], { signal });
+  await fs.access(out).catch(() => { throw new Error('That frame did not come out of the render.'); });
+}
+
 /**
  * Bring whatever a render command produced to one common format, so parts can be joined without
  * re-encoding and every frame number is exact. Writes <base>.mp4 (picture) and <base>.wav (sound).
+ * `sound` is where its sound is, when that is another file.
  */
-export async function ingest(source, base, { width, height, fps, final = false, signal }) {
+export async function ingest(source, base, { width, height, fps, final = false, sound: heard, signal }) {
   const { video, audio } = await probe(source).catch(() => { throw new Error(`The command finished but ${source} is not a readable video.`); });
   if (!video) throw new Error(`${source} has no picture in it.`);
-  const fit = `fps=${fps},scale=${width}:${height}:force_original_aspect_ratio=decrease:flags=lanczos:out_color_matrix=bt709:out_range=tv,pad=${width}:${height}:-1:-1,setsar=1,format=yuv420p`;
+  const fit = `${fitted({ width, height, fps }, ':out_color_matrix=bt709:out_range=tv')},format=yuv420p`;
   // The preview is all keyframes: stepping backwards is as quick as forwards.
   const encode = final ? ['-preset', 'slow', '-crf', '15', '-g', String(fps * 2)] : ['-preset', 'veryfast', '-crf', '19', '-g', '1'];
   await ffmpeg(['-i', source, '-map', '0:v:0', '-vf', fit, '-c:v', 'libx264', ...encode, '-bf', '0',
@@ -61,7 +71,7 @@ export async function ingest(source, base, { width, height, fps, final = false, 
   if (!frames) throw new Error(`${source} has no frames in it.`);
 
   const samples = Math.round((frames * RATE) / fps);
-  const sound = audio ? ['-i', source, '-map', '0:a:0', '-af', `aresample=${RATE},apad=whole_len=${samples},atrim=end_sample=${samples}`]
+  const sound = audio || heard ? ['-i', heard ?? source, '-map', '0:a:0', '-af', `aresample=${RATE},apad=whole_len=${samples},atrim=end_sample=${samples}`]
     : ['-f', 'lavfi', '-i', `anullsrc=r=${RATE}:cl=stereo`, '-af', `atrim=end_sample=${samples}`];
   await ffmpeg([...sound, '-ar', String(RATE), '-ac', '2', '-c:a', 'pcm_s16le', `${base}.wav`], { signal });
   return { frames, audio, source: { width: video.width, height: video.height } };

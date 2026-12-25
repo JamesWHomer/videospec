@@ -30,7 +30,7 @@ For each part:
 
 - `videospec building <id> "what you are doing"` so the human sees it in the tree.
 - Write whatever makes the part, next to the spec.
-- `videospec render <id> -- <command>`. The command must write a video to `{out}` and respect `{width}` `{height}` `{fps}`. `{quality}` is `preview` or `final`. Quote the placeholders in PowerShell.
+- `videospec render <id> -- <command>`. The command must write a video to `{out}` and respect `{width}` `{height}` `{fps}`. `{quality}` is `preview` or `final`. If it can make one frame alone, pass it `{frame}` too: that is `all`, or a frame number counted from 0, and then `{out}` is a `.png`. It makes the human's full quality frame quick. Quote the placeholders in PowerShell.
 - **Look at the contact sheet it prints.** Fix what is wrong before moving on. The human should be critiquing taste, not catching mistakes.
 
 The command is kept. The full quality render runs the same command again at the size the human picks, without you. So:
@@ -66,7 +66,7 @@ Use whatever you decide fits the spec best. You are not limited to what is insta
 
 `capture.mjs`, beside this file, turns any web page into frame-exact video using the Chrome or Edge already installed. The page sets `window.duration` (seconds) and `window.renderAt = (t) => canvas`. For sound on the same clock, it can also set `window.renderSound = (audio) => {}` and build it on that `OfflineAudioContext`, from oscillators or from samples it fetches and decodes. Any extra flag reaches the page in its URL query, so one page can hold every part:
 
-    videospec render <id> -- node "${CLAUDE_SKILL_DIR}/capture.mjs" scene.html --scene storm --out {out} --width {width} --height {height} --fps {fps} --quality {quality}
+    videospec render <id> -- node "${CLAUDE_SKILL_DIR}/capture.mjs" scene.html --scene storm --out {out} --width {width} --height {height} --fps {fps} --quality {quality} --frame {frame}
 
 ## Prompts
 

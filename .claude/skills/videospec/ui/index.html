@@ -13,6 +13,8 @@
   <h1 id="title"></h1>
   <p id="agent" role="status"></p>
   <div id="final" role="status"></div>
+  <button id="open-settings" class="icon" aria-label="Settings" title="Settings" hidden><svg viewBox="0 0 16 16"><path d="M2 4.500h6M12 4.500h2M2 11.500h2M8 11.500h6"/><circle cx="10" cy="4.500" r="1.800"/><circle cx="6" cy="11.500" r="1.800"/></svg></button>
+  <button id="render-frame" title="Render this frame at full quality" hidden>Render frame</button>
   <button id="open-render" class="solid">Render</button>
 </header>
 
@@ -26,6 +28,7 @@
       <div id="screen">
         <video playsinline preload="auto"></video>
         <video playsinline preload="auto"></video>
+        <img id="sharp" alt="" hidden>
         <div id="box" hidden></div>
         <p id="empty" hidden></p>
       </div>
@@ -82,6 +85,26 @@
     <div class="row">
       <button value="cancel">Close</button>
       <button value="go" class="solid" id="start-render">Render</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="settings" aria-labelledby="settings-title">
+  <form method="dialog">
+    <h2 id="settings-title">Settings</h2>
+    <fieldset id="preview-quality"><legend>Preview quality</legend></fieldset>
+    <p class="note" id="preview-note" hidden>Every part renders again. You can keep watching meanwhile.</p>
+    <fieldset id="full-quality"><legend>Full quality</legend></fieldset>
+    <fieldset id="many"><legend>Parts rendering at once</legend></fieldset>
+    <div><h3>Keys</h3><dl>
+      <dt>Space</dt><dd>Play or pause</dd>
+      <dt>← →</dt><dd>One frame, or ten with Shift</dd>
+      <dt>Enter</dt><dd>Save the prompt</dd>
+      <dt>Ctrl + Enter</dt><dd>Send it now</dd>
+    </dl></div>
+    <div class="row">
+      <button value="cancel">Cancel</button>
+      <button value="save" class="solid">Save</button>
     </div>
   </form>
 </dialog>

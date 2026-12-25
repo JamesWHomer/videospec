@@ -152,4 +152,9 @@ test('a page can make its own sound, on the frame it happens', async (t) => {
   assert.ok(!heard(1000, 0, 0.59, file) && heard(1000, 0.61, 1, file));
   const grey = ff('-i', file, '-vf', 'select=between(n\\,14\\,15),scale=1:1', '-fps_mode', 'vfr', '-pix_fmt', 'gray', '-f', 'rawvideo', '-');
   assert.ok(grey[0] < 60 && grey[1] > 200, `frames 14 and 15: ${[...grey]}`);
+  for (const [frame, bright] of [[14, false], [15, true]]) { // and one frame alone
+    const png = path.join(dir, `page-${frame}.png`);
+    execFileSync(process.execPath, [path.join(SKILL, 'capture.mjs'), 'page.html', '--out', png, '--width', '320', '--height', '180', '--fps', '25', '--frame', String(frame)], { cwd: dir });
+    assert.equal(ff('-i', png, '-vf', 'scale=1:1', '-pix_fmt', 'gray', '-f', 'rawvideo', '-')[0] > 200, bright);
+  }
 });

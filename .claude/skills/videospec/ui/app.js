@@ -130,6 +130,7 @@ function drawPlayer() {
   document.body.classList.toggle('playing-now', wantPlay);
   document.body.classList.toggle('paused', !wantPlay);
   $('play').setAttribute('aria-label', wantPlay ? 'Pause' : 'Play');
+  if (V) drawSharp();
   const empty = $('empty');
   const atEnd = wantPlay && T.total && frame >= T.total - 1;
   empty.hidden = !!T.total && !atEnd;
@@ -148,6 +149,7 @@ function drawPosition() {
     $('head').style.left = `${T.total ? ((frame + 0.5) / T.total) * 100 : 0}%`;
     $('strip').setAttribute('aria-valuenow', frame);
     drawTarget();
+    drawSharp();
   }
   const here = T.total ? partAt(frame) : null;
   if (shownPart !== here?.id) {
@@ -430,11 +432,11 @@ $('send-all').onclick = () => post('/send', { spec: true });
 
 let scope = 'video';
 const radio = (name, value, text, checked, onchange) => el('label', { title: text }, el('input', { type: 'radio', name, value, checked, onchange }), text);
+const picked = (name) => Number(document.querySelector(`[name=${name}]:checked`).value);
+const choices = (id, name, values, now, text = String) => $(id).replaceChildren($(id).firstElementChild, ...[...new Set([...values, now])].sort((x, y) => x - y).map((v) => radio(name, v, text(v), v === now)));
+const sizes = (id, name, values, now) => choices(id, name, values, now, (h) => (h === 2160 ? '4K' : `${h}p`));
 $('open-render').onclick = () => {
-  const own = Math.min(...V.size);
-  const heights = [...new Set([720, 1080, 1440, 2160, own])].sort((x, y) => x - y);
-  const names = { 2160: '4K' };
-  $('heights').replaceChildren($('heights').firstElementChild, ...heights.map((h) => radio('height', h, names[h] ?? `${h}p`, h === own)));
+  sizes('heights', 'height', [720, 1080, 1440, 2160, Math.min(...V.size)], V.full ?? Math.min(...V.size));
   const here = T.total ? trail(partAt(frame)?.id).filter((p) => p.clip || p.id !== 'video') : [];
   scope = 'video';
   $('scope').replaceChildren($('scope').firstElementChild, radio('scope', 'video', 'Whole video', true, () => (scope = 'video')), ...here.filter((p) => p.start !== undefined && !p.inside).map((p) => radio('scope', p.id, p.text, false, () => (scope = p.id))));
@@ -443,16 +445,41 @@ $('open-render').onclick = () => {
   $('render-dialog').showModal();
 };
 $('render-dialog').onclose = () => {
-  if ($('render-dialog').returnValue === 'go') post('/final', { height: Number(document.querySelector('[name=height]:checked').value), id: scope });
+  if ($('render-dialog').returnValue === 'go') post('/final', { height: picked('height'), id: scope });
   $('render-dialog').returnValue = '';
 };
 function drawFinal() {
   const f = V.final;
-  $('open-render').disabled = f?.state === 'rendering';
-  $('final').replaceChildren(...(!f ? [] : f.state === 'rendering' ? [el('span', { textContent: `Rendering ${f.height}p, ${Math.round(f.progress * 100)}%` }), el('button', { className: 'bare', textContent: 'Cancel', onclick: () => post('/cancel') })]
+  $('open-render').disabled = $('render-frame').disabled = f?.state === 'rendering';
+  $('final').replaceChildren(...(!f ? [] : f.state === 'rendering' ? [el('span', { textContent: `Rendering ${f.frame ? `${f.title.toLowerCase()} at ` : ''}${f.height}p, ${Math.round(f.progress * 100)}%` }), el('button', { className: 'bare', textContent: 'Cancel', onclick: () => post('/cancel') })]
     : f.state === 'done' ? [el('a', { href: `/renders/${encodeURIComponent(f.file)}?${f.stamp}`, target: '_blank', textContent: `Open ${f.file}`, title: f.path })]
     : [el('span', { className: 'bad', textContent: `Render failed: ${f.error}`, title: f.error })]));
+  drawSharp();
 }
+
+/** The full quality frame takes the place of the preview for as long as you stay on it. */
+function drawSharp() {
+  const f = V.final, seg = T.total && segAt(frame);
+  const here = !wantPlay && f?.state === 'done' && f.frame && seg?.id === f.frame.clip && seg.ver === f.frame.ver && frame - seg.start === f.frame.local;
+  if (here) { const src = `/renders/${encodeURIComponent(f.file)}?${f.stamp}`; if ($('sharp').getAttribute('src') !== src) $('sharp').src = src; }
+  set($('sharp'), 'hidden', !here);
+}
+$('render-frame').onclick = () => { pause(); const seg = segAt(frame); if (seg) post('/frame', { height: V.full, clip: seg.id, local: frame - seg.start }); };
+
+// ------------------------------------------------------------------ settings
+
+$('open-settings').onclick = () => {
+  sizes('preview-quality', 'preview', [360, 480, 720, 1080], V.preview);
+  sizes('full-quality', 'full', [720, 1080, 1440, 2160], V.full);
+  choices('many', 'jobs', [1, 2, 3, 4, 6, 8], V.jobs);
+  $('preview-note').hidden = true;
+  $('settings').showModal();
+};
+$('preview-quality').onchange = () => { $('preview-note').hidden = !T.total || picked('preview') === V.preview; };
+$('settings').onclose = () => {
+  if ($('settings').returnValue === 'save') post('/settings', { preview: picked('preview'), full: picked('full'), jobs: picked('jobs') });
+  $('settings').returnValue = '';
+};
 
 // ------------------------------------------------------------------ controls
 
@@ -482,7 +509,7 @@ $('strip').addEventListener('pointermove', (e) => { if (scrubbing) scrub(e); });
 for (const type of ['pointerup', 'pointercancel']) $('strip').addEventListener(type, () => { scrubbing = false; });
 
 document.addEventListener('keydown', (e) => {
-  if (e.target.matches('input, textarea') || e.ctrlKey || e.metaKey || e.altKey || $('render-dialog').open) return;
+  if (e.target.matches('input, textarea') || e.ctrlKey || e.metaKey || e.altKey || document.querySelector('dialog[open]')) return;
   const step = e.shiftKey ? 10 : 1;
   if (e.key === 'ArrowLeft') goto(frame - step);
   else if (e.key === 'ArrowRight') goto(frame + step);
@@ -504,6 +531,8 @@ function draw() {
   $('agent').dataset.state = V.agent;
   $('agent').title = V.agent === 'away' ? 'Run /videospec in your agent. Anything you send waits until then.' : '';
   $('sound').hidden = !V.timeline.audio;
+  $('open-settings').hidden = V.full === undefined; // a server from before settings
+  $('render-frame').hidden = V.full === undefined || !V.timeline.total;
   drawTree();
   drawFinal();
   if (V.timeline.version !== T.version && V.timeline.version !== draw.asked) { draw.asked = V.timeline.version; load(V.timeline); }

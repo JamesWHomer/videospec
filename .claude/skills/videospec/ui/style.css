@@ -108,6 +108,7 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(260p
 #screen { position: relative; aspect-ratio: var(--shape); width: min(100cqw, 100cqh * var(--ratio)); background: var(--well); overflow: hidden; cursor: crosshair; touch-action: none; }
 #screen video { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; }
 #screen video.on { opacity: 1; }
+#sharp { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 #empty { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; padding: 24px; color: var(--quiet); cursor: default; }
 #empty.over { inset: auto 0 0; padding: 10px; background: #000a; color: var(--text); }
 #box { position: absolute; border: 3px solid var(--pencil); border-radius: 255px 15px 225px 15px / 15px 225px 15px 255px; pointer-events: none; }
@@ -195,7 +196,12 @@ fieldset input { position: absolute; opacity: 0; }
 fieldset label:has(:checked) { background: var(--text); color: #1a1a1a; font-weight: 600; }
 fieldset label:has(:focus-visible) { outline: 2px solid var(--text); outline-offset: 2px; }
 dialog .row { justify-content: flex-end; }
-#render-note { color: var(--quiet); }
+#render-note, dialog .note { color: var(--quiet); }
+dialog .note { margin-top: -8px; font-size: 12px; }
+dialog h3 { padding-bottom: 6px; font-size: 14px; font-weight: 400; color: var(--quiet); }
+dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 16px; }
+dd { margin: 0; color: var(--quiet); }
+button.icon { padding: 8px; }
 #toast { position: fixed; bottom: 16px; left: 50%; translate: -50%; max-width: calc(100vw - 32px); padding: 10px 14px; border-radius: 8px; background: var(--text); color: #1a1a1a; }
 
 /* ---- smaller windows: picture first, then the two lists */

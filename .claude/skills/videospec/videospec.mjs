@@ -12,8 +12,9 @@ const HELP = `videospec: build a video from a markdown spec
   status                          the tree with ids, what is built, what is out of date, open prompts
   direction <id>...               these say something about the video and are not filmed (undo: direction off <id>...)
   building <id> ["what"]          show in the UI that you are working on a part
-  render <id> [--mark child=sec]... -- <command with {out} {width} {height} {fps} {quality}>
+  render <id> [--mark child=sec]... -- <command with {out} {width} {height} {fps} {quality} {frame}>
                                   run the command, add the clip to the video, keep the command for later
+                                  ({frame} is optional: 'all', or one frame number, and then {out} is a .png)
   render <id> | render all        run the kept command again
   use <id> <file>                 use an existing video file as the clip
   drop <id>                       remove a part's clip

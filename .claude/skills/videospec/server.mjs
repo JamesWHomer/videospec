@@ -9,7 +9,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { parse, adopt, walk, wording, diff, showDiff } from './spec.mjs';
-import { run, ingest, join, listen, still, sheet, checkTools } from './media.mjs';
+import { run, ingest, join, listen, still, picture, sheet, checkTools } from './media.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const UI = path.join(HERE, 'ui');
@@ -32,18 +32,19 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
   // ---------------------------------------------------------------- state
 
   const S = {
-    size: [1920, 1080], fps: 24, preview: 480, n: 0,
+    size: [1920, 1080], fps: 24, preview: 480, full: null, jobs: Math.max(2, Math.min(6, Math.floor(os.cpus().length / 4))), n: 0,
     tree: null, read: null, clips: {}, direction: {}, sounds: {}, laid: '[]', notes: {}, errors: {}, prompts: [],
     timeline: { version: 0, segs: [], total: 0, audio: false }, final: null, specSent: false,
   };
   try { Object.assign(S, JSON.parse(fs.readFileSync(at('state.json'), 'utf8'))); } catch { /* first run */ }
   if (flags.size) S.size = flags.size.split('x').map(Number);
   if (flags.fps) S.fps = Number(flags.fps);
-  if (flags.preview) S.preview = Number(flags.preview);
+  if (flags.jobs) S.jobs = Number(flags.jobs);
   if (S.size.length !== 2 || !S.size.every((n) => n > 0)) throw new Error('--size looks like 1920x1080');
   if (!Number.isInteger(S.fps) || S.fps < 1) throw new Error('--fps is a whole number, like 24');
   if (S.final?.state === 'rendering') S.final = null;
   S.notes = {};
+  for (const clip of Object.values(S.clips)) clip.short ??= S.preview;
   if (S.audio) S.sounds.video ??= { files: [{ file: S.audio, seconds: 1e6 }], take: 0 }; // from before sounds could go on any part
   delete S.audio;
 
@@ -59,9 +60,14 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
   };
   const seconds = (frames) => (frames / S.fps).toFixed(2);
 
-  const save = () => {
-    fs.writeFileSync(at('state.json.new'), JSON.stringify(S, null, 1));
-    fs.renameSync(at('state.json.new'), at('state.json'));
+  const save = (tries = 0) => {
+    try {
+      fs.writeFileSync(at('state.json.new'), JSON.stringify(S, null, 1));
+      fs.renameSync(at('state.json.new'), at('state.json'));
+    } catch (e) { // Windows will not replace a file while something else is reading it
+      if (tries > 50) throw e;
+      setTimeout(save, 100, tries + 1);
+    }
   };
   let queued = null;
   const changed = () => {
@@ -190,6 +196,14 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     })());
   }
   async function assembleOnce() {
+    // Clips are joined without re-encoding, so they all have to be the size the preview is now.
+    const short = S.preview, odd = () => segments().filter((s) => S.clips[s.id].short !== S.preview);
+    await Promise.all(odd().map(async (s) => {
+      const clip = S.clips[s.id], ver = ++S.n;
+      await ingest(`${clipBase(s)}.mp4`, clipBase({ id: s.id, ver }), { ...dims(short), sound: `${clipBase(s)}.wav` });
+      if (S.clips[s.id] === clip) Object.assign(clip, { ver, short });
+    }));
+    if (odd().length) { again = true; return; } // changed meanwhile
     let start = 0;
     const segs = segments().map((s) => { const seg = { ...s, start }; start += s.frames; return seg; });
     const version = ++S.n;
@@ -214,18 +228,21 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
 
   // ---------------------------------------------------------------- rendering
 
-  const slots = { free: Number(flags.jobs) || Math.max(2, Math.min(6, Math.floor(os.cpus().length / 4))), queue: [] };
-  async function slot(fn) {
-    if (slots.free) slots.free--; else await new Promise((go) => slots.queue.push(go));
-    try { return await fn(); } finally { const next = slots.queue.shift(); if (next) next(); else slots.free++; }
+  const slots = { busy: 0, queue: [] };
+  const fillSlots = () => { while (slots.busy < S.jobs && slots.queue.length) { slots.busy++; slots.queue.shift()(); } };
+  async function slot(fn, first = false) {
+    await new Promise((go) => { slots.queue[first ? 'unshift' : 'push'](go); fillSlots(); });
+    try { return await fn(); } finally { slots.busy--; fillSlots(); }
   }
 
-  /** Run a part's kept command at some size. Returns the file it made. */
-  async function produce(clip, id, { size, quality, tag, signal, onProgress }) {
+  /** Can this part's command make one frame alone? */
+  const oneFrame = (clip) => !clip.file && JSON.stringify(clip.command).includes('{frame}');
+  /** Run a part's kept command at some size, for all of it or one frame. Returns the file it made. */
+  async function produce(clip, id, { size, quality, tag, signal, onProgress, frame = 'all' }) {
     if (clip.file) return clip.file;
-    const out = at('tmp', `${id}.${tag}.mp4`);
-    const values = { out, ...size, quality };
-    const fill = (s) => s.replace(/\{(out|width|height|fps|quality)\}/g, (_, k) => values[k]);
+    const out = at('tmp', `${id}.${tag}.${frame === 'all' ? 'mp4' : 'png'}`);
+    const values = { out, ...size, quality, frame };
+    const fill = (s) => s.replace(/\{(out|width|height|fps|quality|frame)\}/g, (_, k) => values[k]);
     fs.rmSync(out, { force: true });
     await run(Array.isArray(clip.command) ? clip.command.map(fill) : fill(clip.command), {
       cwd: clip.cwd, signal,
@@ -238,7 +255,7 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     return out;
   }
 
-  async function render(id, how) {
+  async function render(id, how, asked) {
     const parts = need(id);
     const node = parts.at(-1);
     if (isDirection(parts)) throw new Problem(`"${id}" is marked as direction, so it is not filmed. If it should be: direction off ${id}`);
@@ -246,11 +263,11 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     if (above) throw new Problem(`"${above.id}" already has a clip that covers "${id}". Render "${above.id}" instead, or run: drop ${above.id}`);
     jobs.get(id)?.abort.abort();
     // Hold it to what the spec asks for now, not when the render ends.
-    const job = { state: 'queued', progress: 0, abort: new AbortController(), asked: asks(parts) };
+    const job = { state: 'queued', progress: 0, abort: new AbortController(), asked: asked ?? asks(parts) };
     jobs.set(id, job);
     delete S.errors[id];
     changed();
-    const ver = ++S.n;
+    const ver = ++S.n, short = S.preview;
     const base = clipBase({ id, ver });
     const signal = job.abort.signal;
     try {
@@ -258,17 +275,17 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
         job.state = 'rendering';
         changed();
         let last = 0;
-        const file = await produce(how, id, { size: dims(S.preview), quality: 'preview', tag: ver, signal, onProgress: (p) => {
+        const file = await produce(how, id, { size: dims(short), quality: 'preview', tag: ver, signal, onProgress: (p) => {
           job.progress = p;
           if (Date.now() - last > 120) { last = Date.now(); push('progress', { id, progress: p }); }
         } });
-        const info = await ingest(file, base, { ...dims(S.preview), signal });
+        const info = await ingest(file, base, { ...dims(short), signal });
         if (!how.file) await fsp.rm(file, { force: true });
         return info;
       });
       const [picks, heard] = await Promise.all([sheet(`${base}.mp4`, made.frames, `${base}.jpg`), made.audio ? listen(`${base}.wav`, `${base}.sound.jpg`) : null]);
       if (jobs.get(id) !== job) throw new Error('Cancelled');
-      S.clips[id] = { ver, ...how, frames: made.frames, audio: made.audio, ...job.asked };
+      S.clips[id] = { ver, short, ...how, frames: made.frames, audio: made.audio, ...job.asked };
       walk(node, (n) => { delete S.notes[n.id]; delete S.errors[n.id]; if (n !== node) delete S.clips[n.id]; });
       jobs.delete(id);
       await assemble();
@@ -293,7 +310,58 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     }));
   }
 
+  /** Change the size of the preview. What is there is scaled at once, so the video never goes away, and each part is made again behind it. */
+  function resize(short) {
+    if (short === S.preview) return;
+    S.preview = short;
+    const ids = segments().map((s) => s.id);
+    if (ids.length) assemble().catch(report);
+    for (const id of ids) if (!jobs.has(id)) render(id, keep(id), { said: S.clips[id].said, under: S.clips[id].under }).catch(report);
+  }
+
+  function settings({ preview, full, jobs: many }) {
+    const whole = (n, min, max, what) => { if (!(Number.isInteger(n) && n >= min && n <= max)) throw new Problem(`${what} goes from ${min} to ${max}.`); return n; };
+    if (preview !== undefined) whole(preview, 144, 2160, 'Preview quality');
+    if (full !== undefined) S.full = whole(full, 144, 4320, 'Full quality');
+    if (many !== undefined) { S.jobs = whole(many, 1, 16, 'Renders at once'); fillSlots(); }
+    if (preview !== undefined) resize(preview);
+    changed();
+  }
+
   let finalAbort = null;
+  /** One exact frame at full quality. Quick when the command can make a frame alone; otherwise its whole part is rendered and the frame taken out. */
+  function finalFrame(height, { clip: id, local }) {
+    if (S.final?.state === 'rendering') throw new Problem('A full quality render is already running.');
+    if (!(height >= 144 && height <= 4320)) throw new Problem('Give a height between 144 and 4320, like 1080.');
+    const seg = S.timeline.segs.find((s) => s.id === id), clip = S.clips[id];
+    if (!seg || !clip || !(Number.isInteger(local) && local >= 0 && local < seg.frames)) throw new Problem('That frame is not in the video any more.');
+    const abort = (finalAbort = new AbortController()), signal = abort.signal, n = seg.start + local;
+    const file = `${path.basename(spec, path.extname(spec))}-frame-${n}-${height}p.png`;
+    const job = (S.final = { state: 'rendering', progress: 0, height, title: `Frame ${n}`, file, frame: { clip: id, ver: seg.ver, local } });
+    changed();
+    let last = 0;
+    return (async () => {
+      let made;
+      try {
+        const alone = oneFrame(clip), size = dims(height), out = path.join(path.dirname(spec), 'renders', file);
+        fs.mkdirSync(path.dirname(out), { recursive: true });
+        await slot(async () => {
+          made = await produce(clip, id, { size, quality: 'final', tag: `frame-${++S.n}`, signal, frame: alone ? local : 'all', onProgress: (p) => { job.progress = p * 0.95; if (Date.now() - last > 200) { last = Date.now(); push('final', job); } } });
+          await picture(made, alone ? 0 : local, out, { ...size, signal });
+        }, true); // someone is waiting for it
+        Object.assign(job, { state: 'done', progress: 1, path: out, stamp: Date.now() });
+        return `Rendered ${out}`;
+      } catch (e) {
+        if (signal.aborted) { S.final = null; return 'Full quality render cancelled.'; }
+        Object.assign(job, { state: 'failed', error: e.message });
+        throw new Problem(`Full quality render failed. ${e.message}`);
+      } finally {
+        if (made && !clip.file) fs.rm(made, { force: true }, () => {});
+        changed();
+      }
+    })();
+  }
+
   function final(height, id = 'video') {
     if (S.final?.state === 'rendering') throw new Problem('A full quality render is already running.');
     if (!(height >= 144 && height <= 4320)) throw new Problem('Give a height between 144 and 4320, like 1080.');
@@ -450,7 +518,7 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
       parts.push(part);
     });
     return {
-      title: S.tree.text, spec: path.basename(spec), fps: S.fps, size: S.size, preview: S.preview, timeline, parts,
+      title: S.tree.text, spec: path.basename(spec), fps: S.fps, size: S.size, preview: S.preview, full: S.full ?? Math.min(...S.size), jobs: S.jobs, timeline, parts,
       prompts: S.prompts.map((p) => ({ ...p, still: p.frame ? `/still/${p.id}.png` : null })),
       specEdits: unread(), specSent: S.specSent, agent: agentState(), final: S.final,
     };
@@ -677,6 +745,8 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
         return json({});
       }
       if (top === 'final') { final(Number(body.height), body.id).catch(() => {}); return json({}); }
+      if (top === 'frame') { finalFrame(Number(body.height), body).catch(() => {}); return json({}); }
+      if (top === 'settings') { settings(body); return json({}); }
       if (top === 'cancel') { finalAbort?.abort(); return json({}); }
       res.writeHead(404).end();
     } catch (e) {
@@ -700,6 +770,7 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
   resort(() => {}); // clips from before direction was tracked start out matching it
   save();
   if (S.timeline.segs.length && !fs.existsSync(at(`preview-${S.timeline.version}.mp4`))) assemble().catch(report);
+  if (flags.preview) settings({ preview: Number(flags.preview) });
   fs.watchFile(spec, { interval: 300 }, readSpec);
   let shown = agentState();
   setInterval(() => { const now = agentState(); if (now !== shown) { shown = now; push('state', view()); } }, 5000).unref();
