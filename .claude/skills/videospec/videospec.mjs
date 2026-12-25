@@ -10,8 +10,8 @@ const HELP = `videospec: build a video from a markdown spec
   open <spec.md>                  start the review UI and keep it running (run this in the background)
        [--size 1920x1080] [--fps 24] [--preview 480] [--jobs 4] [--port 4747] [--no-browser]
   status                          the tree with ids, what is built, what is out of date, open prompts
-  direction <id>...               these say something about the video and are not filmed (undo: direction off <id>...)
-  building <id> ["what"]          show in the UI that you are working on a part
+  direction <id>...               these say something about the video and are not filmed (undo: direction off <id>..., or none if all of it is filmed)
+  building <id> ["what"]          show in the UI what you are working on, a part or a prompt; without words, that you stopped
   render <id> [--mark child=sec]... -- <command with {out} {width} {height} {fps} {quality} {frame}>
                                   run the command, add the clip to the video, keep the command for later
                                   ({frame} is optional: 'all', or one frame number, and then {out} is a .png)
@@ -21,7 +21,7 @@ const HELP = `videospec: build a video from a markdown spec
   audio [id] <file> [take]...     lay a sound under a part, or the whole video; more files are takes to choose from
   audio [id] none                 take it away again
   ok <id>... | ok all             still right as it is, though the spec, its direction or the cut changed
-  wait                            block until the human sends something, then print it
+  wait                            block until the human sends something, then print it. The UI shows an agent only while this runs
   sync [prompt]                   mark the spec as read; with a prompt id, record your spec edit on it
   done <prompt> "what changed"    close a prompt
   final <height> [id]             full quality render, same as the button in the UI

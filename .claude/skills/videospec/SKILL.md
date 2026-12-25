@@ -16,9 +16,9 @@ The tool is `node "${CLAUDE_SKILL_DIR}/videospec.mjs"`, written `videospec` belo
 
 1. Read the spec. Its tree is headings then nested lists, to any depth. Levels have no names. What each one means is up to the human.
 2. In the background: `videospec open path/to/spec.md`. It starts the UI and opens the browser (`--no-browser` if you will show the URL in a browser pane yourself). Set `--size` and `--fps` if the spec implies them, such as a vertical video.
-3. In the background: `videospec wait`. It exits when the human sends something, and what it prints is what they sent. **Always have exactly one running.** When it exits, start the next one before doing anything else, so prompts can reach you at any time.
-4. `videospec status` for the ids. If parts are already built, only build what is missing or out of date.
-5. Sort it. Specs come in any shape, and often some of it is not filmed but says something about the video: an overview, a style, a setting, sound. Mark those sections before building: `videospec direction <id> <id>...`. Direction applies to the part it sits in and everything inside that. Do this again when a spec edit adds sections. If the human says you sorted something wrong, `direction off <id>`.
+3. In the background: `videospec wait`. It exits when the human sends something, and what it prints is what they sent. **Always have exactly one running.** When it exits, start the next one before doing anything else, so prompts can reach you at any time. The UI shows the human that you are there only while it runs.
+4. **Sort it, before anything else.** `videospec status` lists the ids. Specs come in any shape, and often some of it is not filmed but says something about the video: an overview, a style, a setting, sound. Mark those sections: `videospec direction <id> <id>...`, or `videospec direction none` if all of it is filmed. Until you do, the human sees no timeline. Direction applies to the part it sits in and everything inside that. Do this again when a spec edit adds sections. If the human says you sorted something wrong, `direction off <id>`.
+5. If parts are already built, only build what is missing or out of date.
 
 If you cannot run things in the background, open the server in another terminal and run `wait` whenever you have nothing left to build.
 
@@ -72,6 +72,7 @@ Use whatever you decide fits the spec best. You are not limited to what is insta
 
 Each prompt says which part, exact frame or stretch of time it is about. Frames and stretches come with an image of what the human was looking at, with their box drawn on it if they made one. Open it.
 
+- `videospec building <prompt> "what you are doing"` when you start on one. The UI claims nothing you have not said, so if you stop, run it again without the words.
 - Do what was asked, there, and leave the rest alone. A prompt on a high level applies to everything inside it.
 - Render, look, then `videospec done <prompt> "what you changed"`, in one plain sentence. The human reads it in the UI.
 - Prompts that touch different parts can be done in parallel.

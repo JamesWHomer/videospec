@@ -9,6 +9,16 @@ const PENCIL = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 13.5l.
 
 const CHECK = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg>';
 const CHEVRON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4.5L10 8l-4 3.5"/></svg>';
+const icon = (path) => `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="${path}"/></svg>`;
+const CLOCK = icon('M8 2.2a5.8 5.8 0 100 11.6A5.8 5.8 0 008 2.2zM8 5v3.2l2.2 1.4'), AGAIN = icon('M13.2 8a5.2 5.2 0 11-1.6-3.7M13.4 2v3h-3'), WRONG = icon('M8 2.2a5.8 5.8 0 100 11.6A5.8 5.8 0 008 2.2zM8 5v3.4M8 10.9v.1');
+const CROSS = icon('M4 4l8 8M12 4l-8 8'), BIN = icon('M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5');
+const newGauge = () => el('i', { className: 'gauge', hidden: true }, el('i'));
+/** How far something is: 0 to 1, null when it is going on but does not say how far, undefined when there is nothing. */
+function gauge(node, at) {
+  set(node, 'hidden', at === undefined);
+  node.classList.toggle('going', at === null);
+  node.firstChild.style.width = at ? `${at * 100}%` : '';
+}
 /** Small choices about this page, kept in this browser. */
 const remembered = (key, otherwise) => { try { return JSON.parse(localStorage.getItem(key)) ?? otherwise; } catch { return otherwise; } };
 const remember = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* private window */ } };
@@ -91,7 +101,7 @@ for (const v of [a, b]) {
 }
 /** Stop waiting at the end once nothing more is on its way. */
 const settle = () => { if (wantPlay && T.total && frame >= T.total - 1 && T.version === V.timeline.version && !moreComing()) wantPlay = false; };
-const moreComing = () => V.parts.some((p) => !p.direction && (p.job || p.note));
+const moreComing = () => V.parts.some((p) => !p.direction && (p.job || p.note)); // the server only passes on a note while the agent is there
 
 function load(next) {
   const mine = ++loading;
@@ -143,12 +153,7 @@ function drawPlayer() {
   document.body.classList.toggle('playing-now', wantPlay);
   document.body.classList.toggle('paused', !wantPlay);
   $('play').setAttribute('aria-label', wantPlay ? 'Pause' : 'Play');
-  const empty = $('empty');
-  const atEnd = wantPlay && T.total && frame >= T.total - 1;
-  empty.hidden = !!T.total && !atEnd;
-  empty.classList.toggle('over', !!T.total);
-  set(empty, 'textContent', atEnd ? 'The next part is still being made. This carries on when it is ready.'
-    : V?.agent === 'away' ? 'Nothing rendered yet. Run /videospec in your agent to start building.' : 'Nothing rendered yet. Parts show up here as the agent finishes them.');
+  gauge($('coming'), wantPlay && T.total && frame >= T.total - 1 && moreComing() ? null : undefined);
 }
 
 let shownPart, shownFrame;
@@ -179,7 +184,9 @@ const ROW = 25, FOLDED = 130, READABLE = 90, FILM = 48;
 let zoom = null; // times the width at which everything fits; null keeps parts wide enough to read
 let folded = new Set(remembered('folded', []));
 let L = { slots: [], total: 0, z: 1, max: 1 };
-const kids = (p) => V.parts.filter((c) => c.parent === p.id && !c.direction);
+/** The timeline has only what the agent said is filmed. Until it has sorted the spec, that is nothing. */
+const filmed = (p) => !p.direction && !p.unsorted;
+const kids = (p) => V.parts.filter((c) => c.parent === p.id && filmed(c));
 const underFold = (p) => trail(p.id).slice(0, -1).some((q) => folded.has(q.id));
 
 function layout() {
@@ -218,7 +225,6 @@ function drawTimeline() {
   noticeScroll();
   $('track').style.width = `${L.total}px`;
   ours = $('strip').scrollLeft; // a shorter timeline may have moved it
-  $('strip').classList.toggle('empty', !V.timeline.total);
   $('total').textContent = T.total ? `of ${T.total - 1}` : '';
   $('strip').setAttribute('aria-valuemax', Math.max(0, T.total - 1));
   drawCells();
@@ -227,7 +233,7 @@ function drawTimeline() {
   drawRange();
   shownFrame = null;
   drawPosition();
-  const foldable = V.parts.filter((p) => p.parent && !p.direction && kids(p).length);
+  const foldable = V.parts.filter((p) => p.parent && filmed(p) && kids(p).length);
   $('fold-all').hidden = !foldable.length;
   set($('fold-all'), 'textContent', foldable.some((p) => folded.has(p.id)) ? 'Unfold all' : 'Fold all');
   $('zoom-out').disabled = $('fit').disabled = L.z <= 1;
@@ -235,7 +241,7 @@ function drawTimeline() {
 }
 
 function drawCells() {
-  const parts = V.parts.filter((p) => !p.direction && !underFold(p)), span = new Map(L.slots.map((s) => [s.id, [s.x, s.x + s.w]]));
+  const parts = V.parts.filter((p) => filmed(p) && !underFold(p)), span = new Map(L.slots.map((s) => [s.id, [s.x, s.x + s.w]]));
   for (const p of [...parts].reverse()) { const own = kids(p).map((c) => span.get(c.id)).filter(Boolean); if (!span.has(p.id) && own.length) span.set(p.id, [own[0][0], own.at(-1)[1]]); }
   for (const p of parts) {
     if (span.has(p.id)) continue;
@@ -257,36 +263,37 @@ function drawCells() {
     const u = cell.ui, inside = kids(p), shut = folded.has(p.id) && inside.length > 0;
     place(cell, at[0], at[1] - at[0]);
     cell.style.top = `${p.depth * ROW}px`;
-    cell.title = [p.text, p.note, p.error, p.body].filter(Boolean).join('\n\n');
-    cell.kinds = [p.kind, shut && 'shut', (p.job || p.note) && 'busy', p.start === undefined && !p.inside && 'unmade'];
+    cell.title = [p.text, p.note, p.error ?? (p.stale && 'Out of date'), p.body].filter(Boolean).join('\n\n');
+    cell.kinds = [p.kind, shut && 'shut', p.note && !p.job && 'busy', p.start === undefined && (p.inside ? 'untimed' : 'unmade')];
     set(u.fold, 'hidden', !p.parent || !inside.length);
     u.fold.setAttribute('aria-expanded', !shut);
     u.fold.setAttribute('aria-label', `${shut ? 'Unfold' : 'Fold'} ${p.text}`);
     set(u.name, 'textContent', p.text);
-    fact(u.fact, p, shut ? V.parts.filter((c) => c.parent && !c.direction && !kids(c).length && trail(c.id).some((q) => q.id === p.id)).length : 0);
+    fact(u.fact, p.job ? null : p.error ? 'bad' : p.stale ? 'stale' : null);
+    gauge(u.gauge, jobOf(p));
     tally(u.count, p, shut);
     // What is said about it sits in its own row, at the right.
     const said = V.parts.filter((c) => c.parent === p.id && c.direction), key = JSON.stringify(said.map((c) => [c.id, c.text, c.body, waitingOn(c)]));
     if (u.said.key !== key) {
       u.said.key = key;
       u.said.replaceChildren(...said.map((c) => {
-        const count = el('b'), chip = el('button', { type: 'button', title: [c.text, c.body, `Applies to ${c.reach}`].filter(Boolean).join('\n\n'), onclick: (e) => { e.stopPropagation(); choose(c.id); $('words').focus(); } }, el('span', { textContent: c.text }), count);
+        const count = el('b'), chip = el('button', { type: 'button', title: [c.text, c.body].filter(Boolean).join('\n\n'), onclick: (e) => { e.stopPropagation(); choose(c.id); $('words').focus(); } }, el('span', { textContent: c.text }), count);
         tally(count, c);
-        return Object.assign(chip, { part: c.id });
+        return Object.assign(chip, { of: c.id });
       }));
     }
   }
   for (const [id, cell] of rows) if (!seen.has(id)) { cell.remove(); rows.delete(id); }
 
   // Sounds lie under everything, one lane below another where they overlap.
-  const lanes = [], old = new Map([...$('parts').querySelectorAll('.sound')].map((n) => [n.part, n]));
+  const lanes = [], old = new Map([...$('parts').querySelectorAll('.sound')].map((n) => [n.of, n]));
   for (const p of V.parts.filter((p) => p.sound)) {
     const at = trail(p.id).reverse().filter((q) => !q.direction).map((q) => span.get(q.id)).find(Boolean);
     if (!at) continue;
     let lane = lanes.findIndex((end) => end <= at[0] + 0.5);
     if (lane < 0) lane = lanes.push(0) - 1;
     lanes[lane] = at[1];
-    const bed = old.get(p.id) ?? Object.assign(el('div', { className: 'cell sound' }), { part: p.id });
+    const bed = old.get(p.id) ?? Object.assign(el('div', { className: 'cell sound' }), { of: p.id });
     old.delete(p.id);
     soundLine(bed, p);
     place(bed, at[0], at[1] - at[0]);
@@ -305,41 +312,56 @@ function tally(node, p, within = false) {
 }
 function newCell(id) {
   const cell = el('div', { onclick: (e) => { if (e.shiftKey) return; choose(id); $('words').focus(); } });
-  const u = (cell.ui = { fold: el('button', { type: 'button', className: 'fold' }), name: el('button', { type: 'button', className: 'name' }), fact: el('span', { className: 'fact' }), count: el('b'), said: el('span', { className: 'said' }) });
+  const u = (cell.ui = { fold: el('button', { type: 'button', className: 'fold' }), name: el('button', { type: 'button', className: 'name' }), fact: el('span', { className: 'fact' }), count: el('b'), said: el('span', { className: 'said' }), gauge: newGauge() });
   u.fold.innerHTML = CHEVRON;
   u.fold.onclick = (e) => { e.stopPropagation(); if (!folded.delete(id)) folded.add(id); keepPlace(() => remember('folded', [...folded])); };
-  cell.append(el('span', { className: 'label' }, u.fold, u.name, u.fact, u.count), u.said);
+  cell.append(el('span', { className: 'label' }, u.fold, u.name, u.fact, u.count), u.said, u.gauge);
   return cell;
 }
-function fact(node, p, inside = 0) {
-  const text = p.job === 'rendering' ? `${Math.round(p.progress * 100)}%` : p.job ? 'waiting' : p.error ? 'failed' : p.stale ? 'out of date' : inside ? `${inside} parts` : '';
-  set(node, 'textContent', text);
-  set(node, 'hidden', !text);
-  set(node, 'className', `fact${p.error && !p.job ? ' bad' : ''}`);
+const FACTS = { bad: [WRONG, 'Failed'], stale: [AGAIN, 'Out of date'] };
+function fact(node, name) {
+  set(node, 'hidden', !name);
+  if (!name || node.name === name) return;
+  node.name = name;
+  node.className = `fact ${name}`;
+  node.innerHTML = FACTS[name][0];
+  node.setAttribute('role', 'img');
+  node.setAttribute('aria-label', FACTS[name][1]);
 }
+/** A render that has not begun is an empty bar. */
+const jobOf = (p) => (p?.job === 'rendering' ? p.progress : p?.job ? 0 : undefined);
 /** The sound on a part, and which take of it to use. */
 function soundLine(node, p) {
   const key = JSON.stringify([p.sound, p.text]);
   if (node.key === key) return;
   node.key = key;
   const { take, takes, stale } = p.sound;
-  const icon = el('span');
-  icon.innerHTML = SPEAKER;
+  const sound = el('span'), old = el('span', { className: 'fact' });
+  sound.innerHTML = SPEAKER;
+  fact(old, stale ? 'stale' : null);
   const picks = el('span', { className: 'takes' }, ...takes.map((name, i) => { const button = el('button', { type: 'button', textContent: i + 1, title: name, ariaLabel: `Take ${i + 1}`, onclick: (e) => { e.stopPropagation(); if (i !== take) post('/take', { id: p.id, take: i }); } }); button.setAttribute('role', 'radio'); button.setAttribute('aria-checked', i === take); return button; }));
   picks.setAttribute('role', 'radiogroup');
   picks.setAttribute('aria-label', `Takes for ${p.text}`);
   node.title = [takes[take], stale && `Out of date: ${stale}`].filter(Boolean).join('\n\n');
   node.onclick = () => { choose(p.id); $('words').focus(); };
-  node.replaceChildren(el('span', { className: 'label' }, icon, el('button', { type: 'button', className: 'name', textContent: p.direction ? p.text : takes[take] }), ...(stale ? [el('span', { className: 'fact', textContent: 'out of date' })] : [])), ...(takes.length > 1 ? [picks] : []));
+  node.replaceChildren(el('span', { className: 'label' }, sound, el('button', { type: 'button', className: 'name', textContent: p.direction ? p.text : takes[take] }), old), ...(takes.length > 1 ? [picks] : []));
 }
 function paintCells() {
   const here = T.total ? partAt(frame) : null, on = new Set(here ? trail(here.id).map((p) => p.id) : []);
   for (const [id, cell] of rows) set(cell, 'className', ['cell', ...cell.kinds, on.has(id) && 'on', aim.level === id && 'aimed'].filter(Boolean).join(' '));
-  for (const n of $('parts').querySelectorAll('.sound, .said button')) n.classList.toggle('aimed', aim.level === n.part);
+  for (const n of $('parts').querySelectorAll('.sound, .said button')) n.classList.toggle('aimed', aim.level === n.of);
 }
 
 /** Pictures and times, only where the timeline is scrolled to: a long film has thousands. */
 const tiles = new Map();
+/** One that could not be made just now is tried again, not left broken. */
+function picture(src) {
+  let tries = 0;
+  return el('img', { src, alt: '', draggable: false, onload() { this.style.visibility = ''; }, onerror() {
+    this.style.visibility = 'hidden';
+    if (tries++ < 4) setTimeout(() => { this.src = `${src}?${tries}`; }, 1000 * tries);
+  } });
+}
 function drawReel() {
   const strip = $('strip'), left = strip.scrollLeft - 300, right = strip.scrollLeft + strip.clientWidth + 300, one = FILM * (V.size[0] / V.size[1]);
   const { segs } = V.timeline, seen = new Set(), ticks = [];
@@ -358,11 +380,13 @@ function drawReel() {
         const f = s.start + Math.min(s.frames - 1, Math.floor((i + 0.5) * per)), seg = segs.find((g) => f >= g.start && f < g.start + g.frames);
         if (!seg) continue;
         const src = `/thumb/${seg.id}/${seg.ver}/${Math.min(seg.frames - 1, Math.round((f - seg.start) / grain) * grain)}.jpg`;
-        tile(`${s.id} ${i} ${src}`, () => el('img', { src, alt: '', draggable: false }), s.x + i * w, w);
+        tile(`${s.id} ${i} ${src}`, () => picture(src), s.x + i * w, w);
       }
     }
     const p = partOf(s.id);
-    set(tile(`box ${s.id}`, () => el('div'), s.x, s.w), 'className', ['slot', !s.frames && 'gap', s.fold && 'shut', p?.job && 'busy'].filter(Boolean).join(' '));
+    const slot = tile(`box ${s.id}`, () => Object.assign(el('div', {}, newGauge()), { of: s.id }), s.x, s.w);
+    set(slot, 'className', ['slot', !s.frames && 'gap', s.fold && 'shut', p?.job && 'busy'].filter(Boolean).join(' '));
+    gauge(slot.firstChild, jobOf(p));
   }
   for (const [key, t] of tiles) if (!seen.has(key)) { t.remove(); tiles.delete(key); }
   const free = shown.filter((s) => s.frames && !s.fold), scale = free.length ? free[0].w / free[0].frames : 0;
@@ -421,7 +445,7 @@ $('zoom-in').onclick = () => zoomBy(1.6);
 $('zoom-out').onclick = () => zoomBy(1 / 1.6);
 $('fit').onclick = () => keepPlace(() => { zoom = 1; });
 $('fold-all').onclick = () => keepPlace(() => {
-  const all = V.parts.filter((p) => p.parent && !p.direction && kids(p).length);
+  const all = V.parts.filter((p) => p.parent && filmed(p) && kids(p).length);
   folded = all.some((p) => folded.has(p.id)) ? new Set() : new Set(all.filter((p) => p.depth === 1).map((p) => p.id));
   remember('folded', [...folded]);
 });
@@ -526,9 +550,7 @@ function drawTarget() {
   if (!['frame', 'range'].includes(aim.level) && !partOf(aim.level)) aim = { level: 'frame' };
   const part = partOf(aim.level === 'frame' && !T.total ? 'video' : aim.level), near = aim.level === 'range' ? aim : aim.was;
   const here = near ? shared(near) : T.total ? trail(partAt(frame)?.id) : [], wider = part && !here.includes(part) ? trail(part.id) : here;
-  const closest = near ? `${clock(near.from)} to ${clock(near.to + 1)}` : `${box ? 'Boxed area of frame' : 'Frame'} ${frame}`;
-  $('words').placeholder = part ? (part.direction ? `What should change? This applies to ${part.reach}.` : part.parent ? 'What should change in this part?' : 'What should change in the whole video?')
-    : aim.level === 'range' ? 'What should change in this stretch?' : box ? 'What should change in this area?' : 'What should change? Drag on the picture to box one area.';
+  const closest = near ? `${clock(near.from)} to ${clock(near.to + 1)}` : `${box ? 'Area in frame' : 'Frame'} ${frame}`;
   $('box').hidden = !box || !!part;
   drawLook();
   const key = JSON.stringify([part?.id ?? aim.level, near, wider.map((p) => [p.id, p.text]), T.version]);
@@ -545,7 +567,7 @@ function drawTarget() {
     return b;
   };
   $('target').replaceChildren(el('span', { textContent: 'About' }),
-    ...(T.total ? [option(closest, !part, near ?? { level: 'frame' }, 'near'), el('span', { textContent: 'or' })] : []),
+    ...(T.total ? [option(closest, !part, near ?? { level: 'frame' }, 'near')] : []),
     ...[...wider].reverse().map((p) => option(p.parent ? p.text : 'Whole video', p === part, { level: p.id, ...(near && { was: near }) })));
   drawRange();
   drawEnds();
@@ -622,12 +644,12 @@ async function submit(send) {
   drawTarget();
   landed = made.id;
   land();
-  if (send) told(); else if (!open) toast('Saved with the spec. Send it when you are ready.');
+  if (send) told(); else if (!specShows()) $('unsent').animate([{ scale: 1.7 }, { scale: 1 }], 350);
 }
 /** Show where the prompt you just wrote went. */
 let landed = null;
 function land() {
-  const note = open && notes.get(landed), page = $('page');
+  const note = specShows() && notes.get(landed), page = $('page');
   if (!note?.isConnected) return;
   landed = null;
   note.classList.add('fresh');
@@ -635,7 +657,8 @@ function land() {
   const top = note.getBoundingClientRect().top - page.getBoundingClientRect().top;
   if (page.scrollHeight > page.clientHeight && (top < 20 || top + note.offsetHeight > page.clientHeight - 20)) page.scrollTop += top - page.clientHeight * 0.3;
 }
-const told = () => toast(V.agent === 'away' ? 'Sent. No agent is connected, so it waits until you run /videospec.' : 'Sent to the agent.');
+/** What you send shows where it went. The one thing you could not see is that nobody is there to get it. */
+const told = () => { if (!V.listening && !specShows()) toast('No agent is listening. Run /videospec.'); };
 $('composer').onsubmit = (e) => { e.preventDefault(); submit(false); };
 $('send').onclick = () => submit(true);
 $('words').onkeydown = (e) => {
@@ -650,6 +673,7 @@ $('words').onkeydown = (e) => {
 let spec = null; // { text, at, read, settled }: the file as the server last said it is, see server.mjs
 let sending = null, saving, fresh = { lines: new Set(), until: 0 };
 let open = remembered('open', true);
+const specShows = () => open || !V?.timeline.total; // with no video yet, the spec is the page
 const pad = makePad($('pad'), { dress, typed: () => { pointAt(-1); clearTimeout(saving); saving = setTimeout(flush, 500); drawOutbox(); }, picked: pointAt, save: async (send) => { await flush(); if (send && spec.text !== spec.read) { await post('/send', { ids: [], spec: true }); told(); } } });
 
 /** Save what has been typed. Resolves once nothing is left to save, or it could not be. */
@@ -729,6 +753,7 @@ function dress(lines, caret) {
   for (const [node, list] of done) under(node, pileFor(node, list));
   for (const id of notes.keys()) if (!V.prompts.some((p) => p.id === id && p.state !== 'done')) notes.delete(id);
   for (const id of piles.keys()) if (!done.has(id)) piles.delete(id);
+  paintNotes();
   queueMicrotask(() => { placeAsk(); markWords(words); });
   return { look: (i) => looks[i].filter(Boolean).join(' '), above, below };
 }
@@ -766,35 +791,55 @@ $('ask').onclick = () => { const p = partAtLine(pointed); if (p) choose(p.id, tr
 /** Bring a part's line into view. */
 function reveal(id) {
   const p = V && spec && partOf(id);
-  const block = open && p && pad.block(toScreen()(p.line)), page = $('page');
+  const block = specShows() && p && pad.block(toScreen()(p.line)), page = $('page');
   if (!block || page.scrollHeight <= page.clientHeight) return;
   const top = block.offsetTop + $('pad').offsetTop;
   if (top < page.scrollTop + 20 || top + block.offsetHeight > page.scrollTop + page.clientHeight - 60) page.scrollTop = top - page.clientHeight * 0.3;
 }
 
 // ---- prompts, under the line they are about
-const STATES = { sent: 'Sent. Waiting for the agent to pick it up.', seen: 'The agent is working on this.' };
 const changesList = (changes) => el('div', { className: 'changes' }, ...changes.map((c) => el(c.sign === '-' ? 'del' : 'ins', { textContent: c.text.trim() })));
 const island = (tag, name, ...kids) => { const n = el(tag, { className: name }, ...kids); n.contentEditable = 'false'; return n; };
 function whereOf(p) {
-  const s = spot(p), part = partOf(p.node), image = p.still ?? part?.thumb;
-  const [what, more] = p.range ? [`${clock(s ? s.start : p.range.from.global)} to ${clock(s ? s.end : p.range.to.global + 1)}`]
-    : p.frame ? [`Frame ${s ? s.start : p.frame.global}`, p.region && 'boxed area']
-    : !part ? ['A part no longer in the spec'] : part.direction ? [`Applies to ${part.reach}`] : [part.parent ? 'This whole part' : 'The whole video', s && `${brief(s.start)} to ${brief(s.end)}`];
-  return el('button', { className: 'where', type: 'button', title: 'Show it', onclick: () => visit(p) }, image ? el('img', { src: image, alt: '' }) : null, el('span', {}, el('strong', { textContent: what }), more ? el('small', { textContent: more }) : null));
+  const s = spot(p), part = partOf(p.node), image = p.still ?? part?.thumb, open = p.state === 'sent' || p.state === 'seen';
+  const what = p.range ? `${clock(s ? s.start : p.range.from.global)} to ${clock(s ? s.end : p.range.to.global + 1)}`
+    : p.frame ? `Frame ${s ? s.start : p.frame.global}`
+    : !part ? 'No longer in the spec' : part.direction ? part.reach[0].toUpperCase() + part.reach.slice(1) : !part.parent ? 'Whole video' : s ? `${brief(s.start)} to ${brief(s.end)}` : 'Not made yet';
+  const where = el('button', { className: 'where', type: 'button', onclick: () => visit(p) }, image || open ? el('span', { className: 'shot' }, image ? el('img', { src: image, alt: '' }) : null, newGauge()) : null, el('strong', { textContent: what }));
+  if (open) where.firstChild.insertAdjacentHTML('beforeend', CLOCK);
+  return where;
+}
+/** What is happening to a prompt you sent, shown on its picture and only as far as it is known. */
+function progressOf(p) {
+  const over = trail(p.node), made = over.find((q) => q.job === 'rendering'); // work on a part covers what is in it, not what it is in
+  if (p.state === 'seen' && made) return [made.progress, made.progress === null ? 'Rendering' : `Rendering, ${Math.round(made.progress * 100)}%`];
+  if (p.state === 'sent' || !V.listening) return [undefined, 'Waiting for an agent'];
+  const note = p.note ?? over.findLast((q) => q.note)?.note;
+  return note ? [null, note] : [0, 'Picked up'];
+}
+function paintNotes() {
+  for (const p of V.prompts) {
+    const shot = p.state !== 'draft' && notes.get(p.id)?.querySelector('.shot');
+    if (!shot) continue;
+    const [far, words] = progressOf(p);
+    gauge(shot.querySelector('.gauge'), far);
+    shot.classList.toggle('waiting', far === undefined);
+    set(shot.parentNode, 'title', words);
+    if (shot.parentNode.ariaDescription !== words) shot.parentNode.ariaDescription = words;
+  }
 }
 function noteFor(p) {
   const key = JSON.stringify([p.state, p.state === 'draft' ? '' : p.text, spot(p), p.still ? '' : partOf(p.node)?.thumb]), had = notes.get(p.id);
   if (had?.key === key) return had;
   const note = island('div', `note ${p.state}`, whereOf(p));
+  const button = (props, svg) => { const b = el('button', { type: 'button', ...props }); if (svg) b.innerHTML = svg; return b; };
   note.key = key;
   if (p.state === 'draft') {
     const words = el('textarea', { value: p.text, rows: 1, ariaLabel: 'Prompt text' });
     words.onchange = () => (words.value.trim() ? post(`/prompts/${p.id}`, { text: words.value }, 'PATCH') : (words.value = p.text));
-    note.append(words, el('div', { className: 'row' },
-      el('button', { className: 'bare', type: 'button', textContent: 'Delete', onclick: () => post(`/prompts/${p.id}`, {}, 'DELETE') }),
-      el('button', { type: 'button', textContent: 'Send', onclick: async () => { if (await post('/send', { ids: [p.id] })) told(); } })));
-  } else note.append(el('p', { textContent: p.text }), el('p', { className: 'state', textContent: STATES[p.state] }));
+    note.append(button({ className: 'bare icon', title: 'Delete', ariaLabel: 'Delete', onclick: () => post(`/prompts/${p.id}`, {}, 'DELETE') }, BIN),
+      el('div', { className: 'row' }, words, button({ textContent: 'Send', onclick: async () => { if (await post('/send', { ids: [p.id] })) told(); } })));
+  } else note.append(el('p', { textContent: p.text }));
   notes.set(p.id, note);
   return note;
 }
@@ -804,10 +849,10 @@ function pileFor(node, list) {
   const key = JSON.stringify(list.map((p) => [p.id, p.reply, p.spec, spot(p)])), had = piles.get(node);
   if (had?.key === key) return had;
   const latest = [...list].sort((x, y) => y.doneAt - x.doneAt), more = list.length - 1;
-  const title = el('summary', { title: 'What the agent did' }, el('span', { textContent: latest[0].reply || latest[0].text }), ...(more ? [el('small', { textContent: `and ${more} more` })] : []));
+  const title = el('summary', {}, el('span', { textContent: latest[0].reply || latest[0].text }), ...(more ? [el('small', { textContent: `+${more}` })] : []));
   title.insertAdjacentHTML('afterbegin', CHECK);
-  const pile = island('details', 'note done', title, ...latest.map((p) => el('div', {}, whereOf(p), el('p', { className: 'asked', textContent: p.text }), el('p', { textContent: p.reply || 'Done.' }),
-    ...(p.spec?.length ? [el('p', { className: 'state', textContent: 'The agent updated the spec:' }), changesList(p.spec)] : []),
+  const pile = island('details', 'note done', title, ...latest.map((p) => el('div', {}, whereOf(p), el('p', { className: 'asked', textContent: p.text }), p.reply ? el('p', { textContent: p.reply }) : '',
+    ...(p.spec?.length ? [changesList(p.spec)] : []),
     el('div', { className: 'row' }, el('button', { className: 'bare', type: 'button', textContent: 'Clear', onclick: () => post(`/prompts/${p.id}`, {}, 'DELETE') })))));
   pile.open = had?.open ?? false;
   pile.key = key;
@@ -818,7 +863,7 @@ function visit(p) {
   const s = spot(p);
   following = true;
   if (!p.frame && !p.range && partOf(p.node)) { clearBox(); return choose(p.node); }
-  if (!s) return toast('That part is not in the video right now.');
+  if (!s) return toast('That part is not in the video.');
   aim = { level: 'frame' };
   goto(s.start);
   clearBox();
@@ -832,13 +877,15 @@ function drawOutbox() {
   const changes = (from, to) => { const was = from.split('\n'); return V.specSent ? 0 : hunks(from, to).filter((h) => [...h.lines, ...was.slice(h.at, h.end)].some((l) => l.trim())).length; };
   const edits = changes(spec.settled, pad.text), outside = changes(spec.read, spec.settled);
   const drafts = V.prompts.filter((p) => p.state === 'draft').length, count = edits + outside + drafts;
+  const queued = V.listening ? 0 : V.prompts.filter((p) => p.state === 'sent').length + (V.specSent ? 1 : 0); // sent, and nobody there to get it
   const some = (n, one) => (n ? [`${n} ${one}${n > 1 ? 's' : ''}`] : []);
-  $('outbox').hidden = !count && !V.specSent;
-  $('outbox-what').textContent = count ? `${[...some(edits, 'edit'), ...some(outside, 'outside change'), ...some(drafts, 'prompt')].join(', ')} not sent` : 'Your edits are sent. Waiting for the agent to pick them up.';
+  $('outbox').hidden = !count && !queued;
+  $('outbox').classList.toggle('waiting', !count);
+  $('outbox-what').textContent = count ? `${[...some(edits, 'edit'), ...some(outside, 'outside change'), ...some(drafts, 'prompt')].join(', ')}` : 'Run /videospec';
   $('undo-edits').hidden = !edits;
   $('send-all').hidden = !count;
   $('send-all').textContent = count > 1 ? 'Send all' : 'Send';
-  const yours = V.agent === 'working' ? count - outside : count; // an agent at work is likely writing those itself
+  const yours = edits + drafts;
   $('unsent').textContent = yours || '';
   $('unsent').hidden = !yours;
 }
@@ -863,14 +910,14 @@ $('edge').addEventListener('pointerup', () => { remember('width', $('spec').offs
 // ------------------------------------------------------------------ full quality render
 
 const KINDS = {
-  mp4: ['MP4', 'Plays everywhere.'],
-  h265: ['MP4 (H.265)', 'Smaller than a normal MP4 for the same look. Older devices may not play it.'],
-  webm: ['WebM', 'Small, and made for websites.'],
-  mov: ['MOV (ProRes)', 'Large, for editing software. It will not play in a browser.'],
-  gif: ['GIF', 'Loops, with no sound. It gets big fast, so keep it short and small.'],
-  png: ['PNG images', 'A folder with every frame as an image, and the sound as a WAV file.'],
+  mp4: ['MP4', 'Plays everywhere'],
+  h265: ['H.265', 'Smaller, for newer devices'],
+  webm: ['WebM', 'For websites'],
+  mov: ['ProRes', 'For editing'],
+  gif: ['GIF', 'Loops, no sound'],
+  png: ['PNG', 'A folder of frames'],
 };
-const LEVELS = { best: 'Best', balanced: 'Balanced', small: 'Small file', under: 'Under a file size' };
+const LEVELS = { best: 'Best', balanced: 'Balanced', small: 'Small', under: 'Max size' };
 const want = { scope: 'video', format: 'mp4', fps: null, quality: 'best', sound: true }; // as you left it, until the page is reloaded
 const radio = (name, value, text, checked, onchange) => el('label', { title: text }, el('input', { type: 'radio', name, value, checked, onchange }), text);
 const picked = (name) => Number(document.querySelector(`[name=${name}]:checked`).value);
@@ -899,8 +946,9 @@ function drawOptions() {
   $('span-from').value = clock(stretch[0]);
   $('span-to').value = clock(stretch[1]);
   const o = options(), k = o.height / Math.min(...V.size), [w, h] = V.size.map((n) => Math.round((n * k) / 2) * 2), s = o.frames / o.fps;
-  const changing = V.parts.some((p) => p.job || p.stale || p.sound?.stale);
-  $('render-note').textContent = `${w} × ${h}, ${s < 60 ? `${Number(s.toFixed(2))} seconds` : clock((o.frames * V.fps) / o.fps).split('.')[0]}, ${o.frames.toLocaleString()} frames.${want.scope === 'span' ? ' The parts it touches are rendered whole, then cut.' : ''}${changing ? ' Some parts are still changing. This uses each one as it is now.' : ''}`;
+  const changing = V.parts.some((p) => p.stale || p.sound?.stale);
+  $('render-note').textContent = `${w} × ${h}, ${s < 60 ? `${Number(s.toFixed(2))} s` : clock((o.frames * V.fps) / o.fps).split('.')[0]}, ${o.frames.toLocaleString()} frames`;
+  $('render-old').hidden = !changing;
   $('start-render').disabled = !(o.frames > 0) || ('under' in o && !(o.under > 0));
 }
 $('open-render').onclick = () => {
@@ -910,9 +958,9 @@ $('open-render').onclick = () => {
   want.scope = near ? 'span' : 'video'; // you have just chosen it, so that is likely what you want
   want.fps ??= V.fps;
   const list = (id, name, entries, now, then) => $(id).replaceChildren($(id).firstElementChild, ...entries.map(([value, text]) => radio(name, value, text, value === now, () => { then(value); drawOptions(); })));
-  list('scope', 'scope', [['video', 'Whole video'], ...here.map((p) => [p.id, p.text]), ['span', 'A time range']], want.scope, (v) => { want.scope = v; });
+  list('scope', 'scope', [['video', 'Whole video'], ...here.map((p) => [p.id, p.text]), ['span', 'Time range']], want.scope, (v) => { want.scope = v; });
   list('kinds', 'kind', V.formats.map((f) => [f, KINDS[f][0]]), want.format, (v) => { want.format = v; });
-  list('rates', 'rate', [...new Set([12, 24, 30, 60, V.fps])].sort((x, y) => x - y).map((n) => [n, n === V.fps ? `${n}, as made` : String(n)]), want.fps, (v) => { want.fps = v; });
+  list('rates', 'rate', [...new Set([12, 24, 30, 60, V.fps])].sort((x, y) => x - y).map((n) => [n, String(n)]), want.fps, (v) => { want.fps = v; });
   list('qualities', 'quality', Object.entries(LEVELS), want.quality, (v) => { want.quality = v; });
   list('hearing', 'hearing', [[true, 'On'], [false, 'Off']], want.sound, (v) => { want.sound = v; });
   sizes('heights', 'height', [480, 720, 1080, 1440, 2160], V.full);
@@ -941,22 +989,28 @@ function drawFinal() {
     asked = false;
     if (f.state === 'done' && !busyTyping()) showRender();
   }
-  $('final').replaceChildren(...(!f || (view.open && f.state === 'rendering') ? [] : f.state === 'failed' ? [el('span', { className: 'bad', textContent: `Render failed: ${f.error}`, title: f.error })]
-    : f.state === 'done' ? [el('button', { textContent: 'View render', title: `${f.title}, ${f.height}p`, onclick: showRender })]
-    : [el('span', { textContent: `Rendering ${f.frame === undefined ? `${f.height}p` : f.title.toLowerCase()}${percent(f)}` }), el('button', { className: 'bare', textContent: 'Cancel', onclick: () => post('/cancel') })]));
+  const shows = !f || (view.open && f.state === 'rendering') ? '' : `${f.state} ${f.stamp ?? ''} ${f.title} ${f.height}`, name = f && `${f.title}, ${f.height}p`;
+  if ($('final').shows !== shows) { // not for every step, or it would swallow the click on Cancel
+    $('final').shows = shows;
+    const cancel = el('button', { className: 'bare icon', title: 'Cancel render', ariaLabel: 'Cancel render', onclick: () => post('/cancel') });
+    cancel.innerHTML = CROSS;
+    $('final').replaceChildren(...(!shows ? [] : f.state === 'rendering' ? [newGauge(), cancel]
+      : [el('button', { className: f.state === 'failed' ? 'bad' : '', textContent: f.state === 'failed' ? 'Render failed' : 'View render', title: f.error ?? name, onclick: showRender })]));
+  }
+  if (shows && f.state === 'rendering') { gauge($('final').firstChild, f.progress); $('final').firstChild.title = `Rendering ${name}${percent(f)}`; }
   if (view.open) drawRender();
 }
 $('render-frame').onclick = async () => {
   if (!T.total) return;
   pause();
   const size = V.size[0] > V.size[1] ? { width: Math.round((V.full * V.size[0]) / V.size[1]), height: V.full } : { width: V.full, height: Math.round((V.full * V.size[1]) / V.size[0]) };
-  V.final = { state: 'rendering', progress: 0, title: `Frame ${frame}`, frame, height: V.full, size };
+  V.final = { state: 'rendering', progress: null, title: `Frame ${frame}`, frame, height: V.full, size };
   showRender();
   if (!(await post('/frame', { height: V.full, ...inClip(frame) }))) { V.final = null; $('render-view').close(); }
 };
 
 /** Files a browser has no way to show. */
-const UNSEEN = { mov: 'ProRes does not play in a browser. Open it in your editing software.', png: 'Every frame is an image of its own, in one folder.' };
+const UNSEEN = { mov: 'ProRes does not play in a browser', png: 'Saved as a folder of images' };
 const weight = (bytes) => (bytes < 1e6 ? `${Math.max(1, Math.round(bytes / 1e3))} KB` : bytes < 1e9 ? `${(bytes / 1e6).toFixed(1)} MB` : `${(bytes / 1e9).toFixed(2)} GB`);
 /** Renders open over the page, so it is plain that this is the finished picture and not the preview. */
 function showRender() {
@@ -972,16 +1026,15 @@ function drawRender() {
   if (!f) return view.close(); // cancelled
   const still = f.frame !== undefined, done = f.state === 'done', unseen = done && UNSEEN[f.format], image = $('render-image'), film = $('render-video');
   view.style.setProperty('--of', f.size ? f.size.width / f.size.height : V.size[0] / V.size[1]);
-  set($('render-name'), 'textContent', done ? `Full quality render: ${still ? f.title.toLowerCase() : f.title}` : f.state === 'failed' ? 'The render failed' : `Rendering ${still ? f.title.toLowerCase() : f.title}`);
-  set($('render-file'), 'textContent', done ? [f.size && `${f.size.width} × ${f.size.height}`, f.frames && `${f.size.fps} frames a second`, f.bytes && weight(f.bytes), `saved as renders/${f.file}`, f.small?.length && `scaled up from a smaller file: ${f.small.map((id) => partOf(id)?.text ?? id).join(', ')}`].filter(Boolean).join(', ') : `${f.height}p${percent(f)}`);
+  set($('render-name'), 'textContent', f.state === 'failed' ? 'Render failed' : `Render: ${f.title}`);
+  set($('render-file'), 'textContent', done ? [f.size && `${f.size.width} × ${f.size.height}`, f.frames && `${f.size.fps} fps`, f.bytes && weight(f.bytes), f.file, f.small?.length && `scaled up: ${f.small.map((id) => partOf(id)?.text ?? id).join(', ')}`].filter(Boolean).join(', ') : `${f.height}p${percent(f)}`);
   $('render-reveal').hidden = !done;
   $('render-file').title = f.path ?? '';
   $('render-cancel').hidden = f.state !== 'rendering';
   $('render-before').hidden = done && !still && !unseen; // under a frame until it has loaded
-  set($('render-wait'), 'textContent', unseen || (f.state === 'failed' ? f.error : f.whole ? `This part can only be rendered whole, so this takes all ${f.whole} of its frames. You can close this and carry on.` : ''));
+  set($('render-wait'), 'textContent', unseen || (f.state === 'failed' ? f.error : f.whole && !done ? `This part only renders whole: ${f.whole} frames` : ''));
   $('render-wait').hidden = !$('render-wait').textContent;
-  $('render-bar').hidden = f.state !== 'rendering';
-  $('render-bar').style.transform = `scaleX(${f.progress || 0.02})`;
+  gauge($('render-bar'), f.state === 'rendering' ? f.progress : undefined);
   const src = done && !unseen ? `/renders/${encodeURIComponent(f.file)}?${f.stamp}` : null, [on, off] = still || f.format === 'gif' ? [image, film] : [film, image];
   off.hidden = true;
   off.removeAttribute('src');
@@ -995,7 +1048,7 @@ function drawRender() {
     if (on.getAttribute('src') !== src) return;
     on.hidden = true;
     $('render-wait').hidden = false;
-    $('render-wait').textContent = there ? 'This browser cannot play this kind of file. It is saved, and other players can.' : 'The file is not in the renders folder any more.';
+    $('render-wait').textContent = there ? 'This browser cannot play it' : 'The file is gone';
   };
   if (on === film) { film.muted = muted; film.focus(); film.play().catch(() => {}); }
 }
@@ -1074,16 +1127,17 @@ new ResizeObserver(() => { if (V) drawTimeline(); }).observe($('strip'));
 
 // ------------------------------------------------------------------ live
 
-const AGENT = { ready: 'Agent is ready', working: 'Agent is working', away: 'No agent connected' };
+/** Whether anyone is there to get what you send, right now. */
+function drawAgent(state, words, title) { $('agent').dataset.state = state; set($('agent'), 'textContent', words); $('agent').title = title; }
 function draw() {
   document.title = V.title;
   document.documentElement.style.setProperty('--shape', `${V.size[0]} / ${V.size[1]}`);
   document.documentElement.style.setProperty('--ratio', V.size[0] / V.size[1]);
   $('title').textContent = V.title;
+  document.body.classList.toggle('no-video', !V.timeline.total);
+  document.body.classList.toggle('no-timeline', !V.timeline.total && !V.parts.some((p) => filmed(p) && (p.parent || p.job || p.error)));
   const doing = V.parts.filter((p) => p.note);
-  $('agent').textContent = doing.length === 1 ? `Agent: ${doing[0].note}` : doing.length ? `Agent is working on ${doing.length} parts` : AGENT[V.agent];
-  $('agent').dataset.state = V.agent;
-  $('agent').title = V.agent === 'away' ? 'Run /videospec in your agent. Anything you send waits until then.' : doing.map((p) => `${p.text}: ${p.note}`).join('\n');
+  if (V.listening) drawAgent('here', 'Agent', ['Listening', ...[...doing, ...V.prompts.filter((p) => p.note)].map((p) => `${p.text}: ${p.note}`)].join('\n')); else drawAgent('away', V.timeline.total ? 'No agent' : 'No agent, run /videospec', 'Run /videospec');
   $('sound').hidden = !V.timeline.audio;
   $('open-settings').hidden = false;
   $('render-frame').hidden = !V.timeline.total;
@@ -1104,8 +1158,10 @@ live.addEventListener('progress', (e) => {
   const { id, progress } = JSON.parse(e.data);
   const p = V && partOf(id), cell = rows.get(id);
   if (!p?.job) return;
-  p.progress = progress;
-  if (cell) fact(cell.ui.fact, p);
+  Object.assign(p, { job: 'rendering', progress });
+  if (cell) gauge(cell.ui.gauge, progress);
+  for (const t of tiles.values()) if (t.of === id) gauge(t.firstChild, progress);
+  paintNotes();
 });
 live.addEventListener('final', (e) => { if (V) { V.final = JSON.parse(e.data); drawFinal(); } });
-live.onerror = () => { $('agent').textContent = 'Lost the videospec server. Reconnecting.'; $('agent').dataset.state = 'away'; };
+live.onerror = () => drawAgent('lost', 'Offline', 'The videospec server is not running');

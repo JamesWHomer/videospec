@@ -58,10 +58,12 @@ Headings then nested lists is a good default, but one sentence is a valid spec. 
 
 ## The app
 
+It shows only what is known. The timeline appears once the agent has worked out which parts of your spec are scenes, and the player once there is video. *Agent* is there while one is listening. A bar fills with real progress, and slides when something is being made but does not say how far it is.
+
 - **Picture**: plays straight through every part, and carries on by itself when the next one arrives. Drag on it to box an area.
 - **Timeline**: the film, and your spec laid out under it, so every line sits under its own frames. It scrolls and zooms, and follows along as it plays. Fold a section to make it one small block, which keeps a long film easy to see. Sounds lie underneath, and where the agent offers a few takes you pick one there.
-- **Prompts**: the box at the bottom shows what your prompt is about, with a picture of it. That is the exact frame you are on, unless you pick something wider next to it: the part it is in, or any level up to the whole video. Shift + click two places on the timeline to write about the time between them. *Save for later*, or *Send*.
-- **Spec**: the markdown file itself, on the right. Write in it, or write a prompt and let the agent do it. What you type is saved as you go and shows as a diff until you send it, and the agent gets only that diff. The pencil on a line starts a prompt about it. Your prompts sit under the lines they are about, with what the agent did. Editing the file in any other editor works too.
+- **Prompts**: the box at the bottom shows what your prompt is about, with a picture of it. That is the exact frame you are on, unless you pick something wider next to it: the part it is in, or any level up to the whole video. Shift + click two places on the timeline to write about the time between them. *Save* it for later, or *Send* it.
+- **Spec**: the markdown file itself, on the right. Write in it, or write a prompt and let the agent do it. What you type is saved as you go and shows as a diff until you send it, and the agent gets only that diff. The pencil on a line starts a prompt about it. Your prompts sit under the lines they are about. Each one's picture shows where it is: a clock while it waits for an agent, an empty bar once it is picked up, then the bar for the work on it. When it is done, it says what the agent did. Editing the file in any other editor works too.
 - **Render**: full quality, for the whole video, one part or a time range. Pick the kind of file (MP4, H.265, WebM, ProRes, GIF or PNG images), the size, the frame rate, and how good it looks or a file size to stay under. It opens in the app when it is done. It repeats the commands the agent used, so it does not need the agent, and a higher frame rate is real new frames.
 - **Render frame**: the same for the frame you are on. It is quick when the part's command can make a single frame. If not, the whole part has to render, and the app says so.
 - **Settings**: preview quality, full quality, and how many parts render at once.
@@ -70,10 +72,10 @@ Headings then nested lists is a good default, but one sentence is a valid spec. 
 | --- | --- |
 | Space | play or pause |
 | ← → | one frame (ten with Shift) |
-| Shift + click | on the timeline: from here to there |
+| Shift + click | pick a time range on the timeline |
 | Ctrl + scroll, + − | zoom the timeline |
-| Enter | save the prompt for later |
-| Ctrl + Enter | send the prompt, or your spec edits, now |
+| Enter | save the prompt |
+| Ctrl + Enter | send the prompt, or your spec edits |
 | Ctrl + B | show or hide the spec |
 
 If a prompt clearly adds to the spec or contradicts it, the agent makes the smallest edit it can to the spec first, and shows you that edit with your prompt. Everything else leaves the spec alone.

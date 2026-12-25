@@ -40,12 +40,41 @@ async function open() {
   await new Promise((resolve, reject) => { server.stdout.on('data', (d) => /running at/.test(d) && resolve()); server.stderr.on('data', (d) => reject(new Error(String(d)))); });
   port = info().port;
 }
+/** What the app is told, as it is told it: every state and progress event until `until` settles. */
+async function told(until = Promise.resolve()) {
+  const stop = new AbortController(), out = [];
+  const body = (await fetch(`http://127.0.0.1:${port}/events`, { signal: stop.signal })).body.pipeThrough(new TextDecoderStream());
+  let text = '', first;
+  const opened = new Promise((r) => { first = r; });
+  const reading = (async () => { for await (const chunk of body) {
+    const events = (text += chunk).split('\n\n');
+    text = events.pop();
+    for (const e of events) { const kind = e.match(/^event: (.+)$/m)?.[1]; if (kind) out.push({ kind, ...JSON.parse(e.match(/^data: (.+)$/m)[1]) }); if (kind === 'state') first(); }
+  } })().catch(() => {});
+  await opened;
+  await (typeof until === 'function' ? until() : until);
+  await settle(100);
+  stop.abort();
+  await reading;
+  return out;
+}
+const now = async () => (await told()).findLast((e) => e.kind === 'state');
+const unsorted = (v) => v.parts.filter((p) => p.unsorted).map((p) => p.id);
+
 before(async () => {
   fs.writeFileSync(spec, TEXT);
   for (const [name, hz, seconds] of [['music', 400, 6], ['other', 900, 6], ['kettle', 1500, 1]]) ff('-f', 'lavfi', '-i', `sine=${hz}:d=${seconds},volume=2`, `${name}.wav`);
   await open();
 });
 after(async () => { await new Promise((r) => { server.once('exit', r); server.kill(); }); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); });
+
+test('nothing counts as a scene until the agent has sorted the spec', async () => {
+  assert.deepEqual(unsorted(await now()), ['overview', 'style', 'sound', 'scenes', 'wakes-up', 'makes-tea', 'sleeps']);
+  assert.match((await cli('status')).text, /^Not sorted yet: overview, style, sound, scenes\./m);
+  assert.match((await cli('direction', 'overview', 'style', 'sound')).text, /^The video is: scenes$/m);
+  assert.deepEqual(unsorted(await now()), []);
+  assert.doesNotMatch((await cli('status')).text, /not sorted/i);
+});
 
 test('direction is told apart from what is filmed, and cannot be rendered', async () => {
   assert.match((await cli('direction', 'overview', 'style', 'sound')).text, /^style: direction for the whole video$/m);
@@ -168,4 +197,19 @@ test('a page can make its own sound, on the frame it happens', async (t) => {
   assert.equal(final.state, 'done', final.error);
   assert.equal(final.whole, undefined);
   assert.ok(ff('-i', final.path, '-vf', 'scale=1:1', '-pix_fmt', 'gray', '-f', 'rawvideo', '-')[0] > 200);
+});
+
+test('a new section stays off the timeline until the agent says what it is', async () => {
+  const base = fs.readFileSync(spec, 'utf8').replaceAll('\r\n', '\n');
+  await fetch(`http://127.0.0.1:${port}/spec`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ base, text: `${base}\n# Bloopers\nHe drops a cup.\n` }) });
+  assert.deepEqual(unsorted(await now()), ['bloopers']);
+  assert.doesNotMatch((await cli('status')).text, /^Not sorted yet/m, 'not while the human is still typing it');
+  await cli('direction', 'overview');
+  assert.deepEqual(unsorted(await now()), ['bloopers'], 'sorting the rest says nothing about it');
+  const waiting = cli('wait');
+  await settle(300);
+  await post('/send', { spec: true });
+  assert.match((await waiting).text, /Not sorted yet: bloopers\./);
+  assert.match((await cli('direction', 'none')).text, /^The video is: scenes, bloopers$/m);
+  assert.deepEqual(unsorted(await now()), []);
 });

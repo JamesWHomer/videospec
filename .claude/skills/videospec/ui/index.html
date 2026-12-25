@@ -26,7 +26,7 @@
         <video playsinline preload="auto"></video>
         <video playsinline preload="auto"></video>
         <div id="box" hidden></div>
-        <p id="empty" hidden></p>
+        <i id="coming" class="gauge" title="More is being made" hidden><i></i></i>
       </div>
     </div>
   </section>
@@ -35,12 +35,13 @@
     <div id="edge" role="separator" aria-orientation="vertical" aria-label="Width of the spec"></div>
     <div id="page">
       <div id="pad" contenteditable="plaintext-only" role="textbox" aria-multiline="true" aria-label="The spec, as markdown" spellcheck="false"></div>
-      <button id="ask" class="mine" title="Write a prompt about this line" aria-label="Write a prompt about this line" hidden></button>
+      <button id="ask" class="mine" title="Prompt this line" aria-label="Prompt this line" hidden></button>
     </div>
     <div id="outbox" role="status" hidden>
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2a5.8 5.8 0 100 11.6A5.8 5.8 0 008 2.2zM8 5v3.2l2.2 1.4"/></svg>
       <span id="outbox-what"></span>
-      <button id="undo-edits" class="bare" title="Put the spec back to what the agent last read">Undo edits</button>
-      <button id="send-all" class="mine" title="Send everything that is waiting">Send</button>
+      <button id="undo-edits" class="bare">Undo edits</button>
+      <button id="send-all" class="mine">Send</button>
     </div>
   </section>
 </main>
@@ -82,9 +83,9 @@
     <div id="look" aria-hidden="true"><canvas></canvas><img alt="" hidden><img alt="" hidden></div>
     <div id="target" role="radiogroup" aria-label="What this prompt is about"></div>
     <div class="row">
-      <textarea id="words" rows="1" aria-label="Prompt"></textarea>
-      <button type="submit" id="save" title="Keep it with the spec and send it later (Enter)">Save for later</button>
-      <button type="button" id="send" class="mine" title="Send it to the agent now (Ctrl + Enter)">Send</button>
+      <textarea id="words" rows="1" aria-label="Prompt" placeholder="What should change?"></textarea>
+      <button type="submit" id="save" title="Save without sending (Enter)">Save</button>
+      <button type="button" id="send" class="mine" title="Send (Ctrl + Enter)">Send</button>
     </div>
   </form>
 </footer>
@@ -92,17 +93,18 @@
 
 <dialog id="render-dialog" aria-labelledby="render-title">
   <form method="dialog">
-    <h2 id="render-title">Render at full quality</h2>
+    <h2 id="render-title">Render</h2>
     <fieldset id="scope"><legend>What</legend></fieldset>
     <div id="span"><label>From <input id="span-from" autocomplete="off" spellcheck="false"></label> <label>to <input id="span-to" autocomplete="off" spellcheck="false"></label></div>
     <fieldset id="kinds"><legend>File</legend></fieldset>
     <p class="hint" id="kind-note"></p>
     <fieldset id="heights"><legend>Size</legend></fieldset>
-    <fieldset id="rates"><legend>Frames a second</legend></fieldset>
+    <fieldset id="rates"><legend>Frame rate</legend></fieldset>
     <fieldset id="qualities"><legend>Quality</legend></fieldset>
-    <label id="under"><input id="megabytes" type="number" min="0.1" step="any" value="10"> MB at most</label>
+    <label id="under"><input id="megabytes" type="number" min="0.1" step="any" value="10"> MB</label>
     <fieldset id="hearing"><legend>Sound</legend></fieldset>
     <p id="render-note"></p>
+    <p id="render-old" hidden>Some parts are out of date</p>
     <div class="row">
       <button value="cancel">Close</button>
       <button value="go" class="solid" id="start-render">Render</button>
@@ -114,7 +116,7 @@
   <div class="top">
     <div><h2 id="render-name"></h2><p id="render-file"></p></div>
     <button id="render-reveal" hidden>Show in folder</button>
-    <button id="render-cancel">Cancel render</button>
+    <button id="render-cancel">Cancel</button>
     <button id="render-close" class="icon" aria-label="Close" title="Close (Esc)"><svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
   </div>
   <div id="render-stage">
@@ -122,7 +124,7 @@
     <img id="render-image" alt="" hidden>
     <video id="render-video" controls playsinline hidden></video>
     <p id="render-wait" role="status"></p>
-    <i id="render-bar"></i>
+    <i id="render-bar" class="gauge"><i></i></i>
   </div>
 </dialog>
 
@@ -130,16 +132,17 @@
   <form method="dialog">
     <h2 id="settings-title">Settings</h2>
     <fieldset id="preview-quality"><legend>Preview quality</legend></fieldset>
-    <p class="hint" id="preview-note" hidden>Every part renders again. You can keep watching meanwhile.</p>
+    <p class="hint" id="preview-note" hidden>Renders every part again</p>
     <fieldset id="full-quality"><legend>Full quality</legend></fieldset>
-    <fieldset id="many"><legend>Parts rendering at once</legend></fieldset>
+    <fieldset id="many"><legend>Renders at once</legend></fieldset>
     <div><h3>Keys</h3><dl>
       <dt>Space</dt><dd>Play or pause</dd>
+      <dt>Drag on the picture</dt><dd>Box an area to prompt</dd>
       <dt>← →</dt><dd>One frame, or ten with Shift</dd>
-      <dt>Shift + click</dt><dd>On the timeline: from here to there</dd>
-      <dt>Ctrl + scroll</dt><dd>Zoom the timeline, or + and −</dd>
-      <dt>Enter</dt><dd>Save the prompt for later</dd>
-      <dt>Ctrl + Enter</dt><dd>Send the prompt, or your spec edits, now</dd>
+      <dt>Shift + click</dt><dd>Pick a time range on the timeline</dd>
+      <dt>Ctrl + scroll</dt><dd>Zoom the timeline</dd>
+      <dt>Enter</dt><dd>Save the prompt</dd>
+      <dt>Ctrl + Enter</dt><dd>Send the prompt, or your spec edits</dd>
       <dt>Ctrl + B</dt><dd>Show or hide the spec</dd>
     </dl></div>
     <div class="row">

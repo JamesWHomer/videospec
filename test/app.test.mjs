@@ -33,6 +33,26 @@ const grey = (file, frame) => execFileSync('ffmpeg', ['-v', 'error', '-i', file,
 const near = (a, b, m) => assert.ok(Math.abs(a - b) <= 2, `${m ?? ''} got ${a}, wanted ${b}`);
 const preview = () => path.join(data, `preview-${state().timeline.version}.mp4`);
 
+/** What the app is told, as it is told it: every state and progress event until `until` settles. */
+async function told(until = Promise.resolve()) {
+  const stop = new AbortController(), out = [];
+  const body = (await fetch(`http://127.0.0.1:${port}/events`, { signal: stop.signal })).body.pipeThrough(new TextDecoderStream());
+  let text = '', first;
+  const opened = new Promise((r) => { first = r; });
+  const reading = (async () => { for await (const chunk of body) {
+    const events = (text += chunk).split('\n\n');
+    text = events.pop();
+    for (const e of events) { const kind = e.match(/^event: (.+)$/m)?.[1]; if (kind) out.push({ kind, ...JSON.parse(e.match(/^data: (.+)$/m)[1]) }); if (kind === 'state') first(); }
+  } })().catch(() => {});
+  await opened;
+  await (typeof until === 'function' ? until() : until);
+  await settle(100);
+  stop.abort();
+  await reading;
+  return out;
+}
+const now = async () => (await told()).findLast((e) => e.kind === 'state');
+
 before(async () => { fs.writeFileSync(spec, '- opening\n- middle\n  - inner one\n  - inner two\n- end\n'); await open(); });
 after(async () => { await close(); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); });
 
@@ -100,6 +120,12 @@ test('a failed render says why and keeps the old clip', async () => {
   assert.match((await cli('status')).text, /end {2}"end" {2}FAILED: lamp\.obj is missing/);
   assert.equal(state().timeline.total, 66);
   assert.equal((await cli('render', 'end')).code, 0);
+});
+
+test('a failed part says what went wrong, not the last thing its tool printed', async () => {
+  await cli('render', 'end', '--', process.execPath, '-e', 'throw new Error("no table model")', '{out}');
+  assert.match((await cli('status')).text, /FAILED: Error: no table model  0/);
+  await cli('render', 'end', ...clip(20, 0.5));
 });
 
 test('full quality repeats the kept commands at the chosen size, with the soundtrack', async () => {
@@ -240,4 +266,33 @@ test('a part cut and pasted back keeps its clip, and Windows line ends stay', as
 test('other websites cannot reach it', async () => {
   const r = await fetch(`http://127.0.0.1:${port}/prompts`, { method: 'POST', headers: { origin: 'http://evil.example', 'content-type': 'application/json' }, body: '{"node":"video","text":"x"}' });
   assert.equal(r.status, 403);
+});
+
+test('the app shows an agent only while one listens, and only what is known of its work', async () => {
+  const part = (v, id) => v.parts.find((p) => p.id === id);
+  await cli('status');
+  await cli('building', 'opening', 'mixing paint');
+  let v = await now();
+  assert.equal(v.listening, false, 'running other commands is not listening');
+  assert.equal(part(v, 'opening').note, undefined, 'nobody is there to be doing it');
+
+  const agent = spawn(process.execPath, [TOOL, 'wait'], { cwd: dir });
+  await settle(400);
+  await cli('building', 'opening', 'mixing paint');
+  v = await now();
+  assert.equal(v.listening, true);
+  assert.equal(part(v, 'opening').note, 'mixing paint');
+  agent.kill();
+  await settle(300);
+  v = await now();
+  assert.deepEqual([v.listening, part(v, 'opening').note], [false, undefined], 'what it said goes when it does');
+
+  fs.writeFileSync(path.join(dir, 'slow.mjs'), `import { execFileSync } from 'node:child_process';
+const nap = (ms) => new Promise((r) => setTimeout(r, ms));
+await nap(300); console.log('1/4'); await nap(300);
+execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=gray:s=' + process.argv[3] + ':r=30:d=0.5', process.argv[2]]);`);
+  const heard = await told(() => cli('render', 'end', '--', process.execPath, 'slow.mjs', '{out}', '{width}x{height}'));
+  const far = heard.map((e) => (e.kind === 'progress' ? e.progress : e.kind === 'state' && part(e, 'end').job === 'rendering' ? part(e, 'end').progress : undefined)).filter((x) => x !== undefined);
+  assert.equal(far[0], null, 'unknown until the command says');
+  assert.deepEqual([...new Set(far)], [null, 0.25]);
 });

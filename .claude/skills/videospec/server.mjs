@@ -35,7 +35,7 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
 
   const S = {
     size: [1920, 1080], fps: 24, preview: 480, full: null, jobs: Math.max(2, Math.min(6, Math.floor(os.cpus().length / 4))), n: 0,
-    tree: null, text: null, read: null, settled: null, fresh: [], gone: {}, clips: {}, direction: {}, sounds: {}, laid: '[]', notes: {}, errors: {}, prompts: [],
+    tree: null, text: null, read: null, settled: null, fresh: [], gone: {}, clips: {}, direction: {}, sorted: null, sounds: {}, laid: '[]', notes: {}, errors: {}, prompts: [],
     timeline: { version: 0, segs: [], total: 0, audio: false }, final: null, specSent: false,
   };
   try { Object.assign(S, JSON.parse(fs.readFileSync(at('state.json'), 'utf8'))); } catch { /* first run */ }
@@ -51,10 +51,9 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
   delete S.audio;
   delete S.frames;
 
-  const jobs = new Map(); // id -> { state, progress, abort }
+  const jobs = new Map(); // id -> { state, progress, abort }, with progress null until the command says
   const streams = new Set();
-  let waiter = null;
-  let lastSeen = 0;
+  let waiter = null, leaving; // the agent, while it is listening
 
   const dims = (short) => {
     const k = short / Math.min(...S.size);
@@ -95,6 +94,12 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
   // the video. Only a reader can tell which, so the agent marks it. Direction applies to the part it
   // sits in, and whatever is inside it is direction too. A chain is [root, ..., node].
   const isDirection = (chain) => chain.some((n) => S.direction[n.id] ?? n.direction);
+  // Until the agent has said what a section is, or has started making it, nobody knows if it is filmed.
+  // S.sorted has the sections it has settled that way, and the UI keeps the rest off the timeline.
+  const unsorted = (chain) => chain.length > 1 && !S.sorted.includes(chain[1].id) && !isDirection(chain);
+  const markSorted = (ids = []) => { S.sorted = [...new Set([...S.sorted, ...ids, ...S.tree.children.map((n) => n.id).filter((id) => !S.fresh.includes(id))])]; }; // but not what the human is still typing
+  const claim = (id) => { const top = trail(id)[1]; if (!top) markSorted(); else if (!S.sorted.includes(top.id)) S.sorted.push(top.id); };
+  const toSort = () => { const ids = S.tree.children.filter((n) => unsorted([S.tree, n]) && !S.fresh.includes(n.id)).map((n) => n.id); return ids.length ? [`\nNot sorted yet: ${ids.join(', ')}. The human does not see these on the timeline until you say which are direction (direction <id>...), or that all of them are filmed (direction none).`] : []; };
   const scopeOf = (chain) => { while (chain.length > 1 && isDirection(chain)) chain = chain.slice(0, -1); return chain; };
   /** All that applies to a part from above it. Direction with a sound of its own is about that sound, not the picture. */
   const guidance = (chain) => chain.slice(0, -1).flatMap((n, i) => [n.body,
@@ -132,7 +137,7 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
   function take(text, typed = false) {
     const had = new Map();
     if (S.tree) walk(S.tree, (n) => had.set(n.id, n.text));
-    const used = (id) => [S.clips, S.sounds, S.direction, S.notes, S.errors].some((x) => Object.hasOwn(x, id)) || jobs.has(id) || S.prompts.some((p) => p.node === id);
+    const used = (id) => [S.clips, S.sounds, S.direction, S.notes, S.errors].some((x) => Object.hasOwn(x, id)) || S.sorted?.includes(id) || jobs.has(id) || S.prompts.some((p) => p.node === id);
     S.text = text;
     S.textAt = ++S.n;
     S.tree = adopt(parse(text, path.basename(spec, path.extname(spec))), S.tree, { loose: (id) => S.fresh.includes(id) && !used(id), gone: S.gone });
@@ -309,7 +314,8 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     if (above) throw new Problem(`"${above.id}" already has a clip that covers "${id}". Render "${above.id}" instead, or run: drop ${above.id}`);
     jobs.get(id)?.abort.abort();
     // Hold it to what the spec asks for now, not when the render ends.
-    const job = { state: 'queued', progress: 0, abort: new AbortController(), asked: asked ?? asks(parts) };
+    const job = { state: 'queued', progress: null, abort: new AbortController(), asked: asked ?? asks(parts) };
+    claim(id);
     jobs.set(id, job);
     delete S.errors[id];
     changed();
@@ -383,7 +389,7 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     if (!seg || !clip || !(Number.isInteger(local) && local >= 0 && local < seg.frames)) throw new Problem('That frame is not in the video any more.');
     const abort = (finalAbort = new AbortController()), signal = abort.signal, n = seg.start + local;
     const file = `${path.basename(spec, path.extname(spec))}-frame-${n}-${height}p.png`;
-    const job = (S.final = { state: 'rendering', progress: 0, height, title: `Frame ${n}`, file, size: dims(height), frame: n, ...(clip.file || oneFrame(clip) ? {} : { whole: seg.frames }) });
+    const job = (S.final = { state: 'rendering', progress: null, height, title: `Frame ${n}`, file, size: dims(height), frame: n, ...(clip.file || oneFrame(clip) ? {} : { whole: seg.frames }) });
     changed();
     let last = 0;
     return (async () => {
@@ -441,7 +447,7 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     const abort = (finalAbort = new AbortController());
     const signal = abort.signal;
     const size = { ...dims(height), fps };
-    const job = (S.final = { state: 'rendering', progress: 0, height, title: span ? `${clock(from)} to ${clock(to)}` : node.text, file, size, format, from, version: S.timeline.version });
+    const job = (S.final = { state: 'rendering', progress: null, height, title: span ? `${clock(from)} to ${clock(to)}` : node.text, file, size, format, from, version: S.timeline.version });
     changed();
     const dir = at('tmp', `final-${++S.n}`), out = path.join(outDir, file);
     // An ordinary MP4 is encoded once, part by part. Anything else is made from a joined copy that is close to lossless.
@@ -575,11 +581,12 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     const text = [];
     if (sent.length) text.push(`${sent.length} prompt${sent.length > 1 ? 's' : ''} from the human:\n`, sent.map(describe).join('\n\n'));
     if (S.specSent) text.push(`${sent.length ? '\n' : ''}The human edited the spec and wants it built:\n\n${showDiff(unread())}`);
-    text.push('\nStart another wait now, then do these. Close each prompt with done.');
     const { reply } = waiter;
     waiter = null;
+    leaving = setTimeout(forget, 120e3).unref(); // it starts another wait first thing, so by then it is not coming back
     for (const p of sent) p.state = 'seen';
     if (S.specSent) caughtUp(S.text);
+    text.push(...toSort(), '\nStart another wait now, then do these. Close each prompt with done.');
     save(); // on disk first: if anything stops now, status still lists them as open
     reply(text.join('\n'));
     changed();
@@ -587,14 +594,13 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
 
   // ---------------------------------------------------------------- what the UI sees
 
-  function agentState() {
-    const recent = Date.now() - lastSeen < 5 * 60e3;
-    const busy = jobs.size || Object.keys(S.notes).length || S.prompts.some((p) => p.state === 'seen');
-    if (waiter) return busy ? 'working' : 'ready';
-    return recent ? 'working' : 'away';
-  }
+  // Only what is known: whether an agent is listening now, what is rendering, and what the agent says it
+  // is doing, for as long as it is there to say so. Nothing is inferred from what happened a while ago.
+  const forget = () => { S.notes = {}; changed(); };
 
-  function view() {
+  /** The line of an error that says what went wrong. Many tools print more after it. */
+  const gist = (text) => { const lines = text.trim().split('\n'); return (lines.findLast((l) => /^\s*[\w.]*(Error|Exception)\b.*:/.test(l)) ?? lines.at(-1)).trim(); };
+  function view(forAgent = false) {
     const { timeline } = S;
     const ranges = places(timeline);
 
@@ -606,6 +612,7 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
       const chain = [...parents, n];
       const part = { id: n.id, parent: parents.at(-1)?.id ?? null, depth: parents.length, text: n.text, body: n.body, kind: n.kind, line: n.line };
       if (isDirection(chain)) Object.assign(part, { direction: true, reach: reach(chain) });
+      else if (unsorted(chain)) part.unsorted = true;
       const s = S.sounds[n.id];
       if (s) part.sound = { take: s.take, takes: s.files.map((f) => path.basename(f.file)), chosen: !!s.chosen, stale: misfit(chain, ranges) };
       if (range) {
@@ -617,14 +624,14 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
       if (clip && !part.direction) { part.clip = true; part.stale = stale(chain); }
       if (parents.some((p) => S.clips[p.id])) part.inside = true;
       if (job) Object.assign(part, { job: job.state, progress: job.progress });
-      if (S.errors[n.id]) part.error = S.errors[n.id].split('\n').at(-1);
-      if (S.notes[n.id]) part.note = S.notes[n.id];
+      if (S.errors[n.id]) part.error = gist(S.errors[n.id]);
+      if (S.notes[n.id] && (waiter || forAgent)) part.note = S.notes[n.id];
       parts.push(part);
     });
     return {
       title: S.tree.text, spec: path.basename(spec), fps: S.fps, size: S.size, preview: S.preview, full: S.full ?? Math.min(...S.size), jobs: S.jobs, timeline, parts,
-      prompts: S.prompts.map((p) => ({ ...p, still: p.frame || p.range ? `/still/${p.id}.png` : null })),
-      specSent: S.specSent, agent: agentState(), final: S.final, formats: able,
+      prompts: S.prompts.map((p) => ({ ...p, note: waiter ? S.notes[p.id] : undefined, still: p.frame || p.range ? `/still/${p.id}.png` : null })),
+      specSent: S.specSent, listening: !!waiter, final: S.final, formats: able,
     };
   }
 
@@ -633,9 +640,9 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
   const cli = {
     ping: () => spec,
     status() {
-      const v = view();
+      const v = view(true);
       const rows = v.parts.map((p) => {
-        const state = p.direction ? `direction for ${p.reach}` : p.job ? `${p.job} ${pct(p.progress)}` : p.error ? `FAILED: ${p.error}` : p.stale ? `OUT OF DATE (${p.stale === 'spec' ? 'spec' : 'the direction it follows'} changed since it was rendered)`
+        const state = p.direction ? `direction for ${p.reach}` : p.unsorted ? 'not sorted' : p.job ? [p.job, p.progress !== null && pct(p.progress)].filter(Boolean).join(' ') : p.error ? `FAILED: ${p.error}` : p.stale ? `OUT OF DATE (${p.stale === 'spec' ? 'spec' : 'the direction it follows'} changed since it was rendered)`
           : p.clip ? 'built' : p.inside ? 'inside the clip above' : p.start !== undefined ? '' : '-';
         const time = p.start === undefined ? '' : `  ${seconds(p.start)}-${seconds(p.end)}s`;
         const s = p.sound;
@@ -650,11 +657,12 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
       if (sent) out.push('', `${sent} more sent. Run wait to get them.`);
       const known = S.specSent ? S.text : S.settled, news = diff(S.read, known), typing = diff(known, S.text);
       if (news.length) out.push('', 'Spec changed since your last sync:', showDiff(news));
+      out.push(...toSort());
       if (typing.length) out.push('', 'The human is still changing the spec. Leave this until they send it:', showDiff(typing));
       return out.join('\n');
     },
     building({ args: [id, ...what] }) {
-      need(id);
+      if (!S.prompts.some((p) => p.id === id && p.state === 'seen')) { need(id); if (what.length) claim(id); }
       if (what.length) S.notes[id] = what.join(' '); else delete S.notes[id];
       changed();
       return 'ok';
@@ -692,13 +700,15 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
       return `${id} has no clip now.`;
     },
     async direction({ args }) {
-      const off = args[0] === 'off', ids = off ? args.slice(1) : args;
-      if (!ids.length) throw new Problem('direction <id>..., or direction off <id>...');
+      const off = args[0] === 'off', none = args.length === 1 && args[0] === 'none', ids = none ? [] : off ? args.slice(1) : args;
+      if (!ids.length && !none) throw new Problem('direction <id>..., direction off <id>..., or direction none if all of it is filmed');
       for (const id of ids) { need(id); if (id === 'video') throw new Problem('The whole video cannot be direction.'); }
       resort(() => { for (const id of ids) { S.direction[id] = !off; delete S.errors[id]; } });
+      markSorted(ids);
       changed();
       await relay();
-      return ids.map((id) => (isDirection(trail(id)) ? `${id}: direction for ${reach(trail(id))}` : `${id}: filmed`)).join('\n');
+      const filmed = S.tree.children.filter((n) => !isDirection([S.tree, n]) && !unsorted([S.tree, n])).map((n) => n.id);
+      return [...ids.map((id) => (isDirection(trail(id)) ? `${id}: direction for ${reach(trail(id))}` : `${id}: filmed`)), `The video is: ${filmed.join(', ') || 'nothing yet'}`].join('\n');
     },
     async audio({ args, cwd }) {
       const [id, files] = args.length > 1 ? [args[0], args.slice(1)] : ['video', args];
@@ -751,6 +761,8 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
       const p = S.prompts.find((x) => x.id === id);
       if (!p) throw new Problem(`No prompt called ${id}.`);
       Object.assign(p, { state: 'done', reply: words.join(' '), doneAt: Date.now() });
+      delete S.notes[p.id];
+      delete S.notes[p.node];
       changed();
       const left = S.prompts.filter((x) => x.state === 'seen').length;
       return left ? `Closed. ${left} still open.` : 'Closed. None left open.';
@@ -820,18 +832,18 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
       }
       const body = await readJson(req);
       if (top === 'cli') {
-        if (body.name !== 'ping') { lastSeen = Date.now(); changed(); }
         if (body.name === 'wait') {
           waiter?.reply('Another wait took over from this one.');
           const mine = { reply: (text) => json({ text, code: 0 }) };
           waiter = mine;
-          res.on('close', () => { if (waiter === mine) { waiter = null; changed(); } });
+          clearTimeout(leaving);
+          res.on('close', () => { if (waiter === mine) { waiter = null; forget(); } }); // stopped, not answered
+          changed();
           deliver();
           return;
         }
         if (!Object.hasOwn(cli, body.name)) throw new Problem(`Unknown command "${body.name}". Run help.`);
         const text = await cli[body.name]({ args: [], marks: [], cwd: process.cwd(), ...body });
-        lastSeen = Date.now();
         return json({ text, code: 0 });
       }
       if (top === 'prompts' && req.method === 'POST') return json(await addPrompt(body));
@@ -877,13 +889,12 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
   }
 
   readSpec();
+  if (!S.sorted) { S.sorted = []; if ([S.clips, S.direction].some((x) => Object.keys(x).length)) markSorted(); } // from before this was kept: an agent has been at it
   resort(() => {}); // clips from before direction was tracked start out matching it
   save();
   if (S.timeline.segs.length && !fs.existsSync(at(`preview-${S.timeline.version}.mp4`))) assemble().catch(report);
   if (flags.preview) settings({ preview: Number(flags.preview) });
   fs.watchFile(spec, { interval: 300 }, readSpec);
-  let shown = agentState();
-  setInterval(() => { const now = agentState(); if (now !== shown) { shown = now; push('state', view()); } }, 5000).unref();
 
   fs.writeFileSync(at('server.json'), JSON.stringify({ port, pid: process.pid, code: CODE }));
   const link = `http://127.0.0.1:${port}`;
