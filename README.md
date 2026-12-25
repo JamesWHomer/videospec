@@ -86,3 +86,7 @@ If a prompt clearly adds to the spec or contradicts it, the agent makes the smal
 | `ui/` | the app |
 
 Working files go in `.videospec/` next to the spec, and finished videos in `renders/`. Run the tests with `node --test`.
+
+## License
+
+[MIT](LICENSE)
