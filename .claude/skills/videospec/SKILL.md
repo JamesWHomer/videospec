@@ -58,7 +58,7 @@ If the spec asks for sound, or the video is clearly poorer without it, make it. 
 
 You cannot hear it. Read the loudness, the length and the waveform picture that `audio` and `render` print, and check that effects land where they should. Keep music well under voice and effects. Taste is the human's: for music, make two or three real alternatives and pass them all, `audio <id> a.wav b.wav c.wav`. They pick in the UI, and `status` says which.
 
-Simple sounds can be code. For the rest use a generator, such as Kokoro for voice, MOSS-SoundEffect for effects and ACE Music v1 Flash or ACE-Step 1.5 for music. Read the licence of the weights, and tell the human about any limit on how they can use the result.
+Simple sounds can be code. For the rest use a generator. They change fast, so look up what is best now instead of trusting memory. Read its licence, and tell the human about any limit on how they can use the result.
 
 ## Tools
 
