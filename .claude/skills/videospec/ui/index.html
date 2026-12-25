@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>videospec</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='3' fill='%232b2b2b'/><path d='M4 3.5v9' stroke='%23ffd23f' stroke-width='2' stroke-linecap='round'/><path d='M7 4.5l5 3.5-5 3.5z' fill='%23eee'/></svg>">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<header>
+  <h1 id="title"></h1>
+  <p id="agent" role="status"></p>
+  <div id="final" role="status"></div>
+  <button id="open-render" class="solid">Render</button>
+</header>
+
+<main>
+  <section id="tree" aria-label="Spec">
+    <ol id="parts"></ol>
+  </section>
+
+  <section id="stage" aria-label="Preview">
+    <div id="viewer">
+      <div id="screen">
+        <video playsinline preload="auto"></video>
+        <video playsinline preload="auto"></video>
+        <div id="box" hidden></div>
+        <p id="empty" hidden></p>
+      </div>
+    </div>
+
+    <div id="strip" tabindex="0" role="slider" aria-label="Position in the video" aria-valuemin="0">
+      <div id="film"></div>
+      <div id="marks"></div>
+      <div id="head"></div>
+    </div>
+
+    <div id="transport">
+      <div class="keys">
+        <button id="prev-part" aria-label="Previous part" title="Previous part"><svg viewBox="0 0 16 16"><path d="M3 3v10M13 3.5v9L6 8z"/></svg></button>
+        <button id="back" aria-label="Back one frame" title="Back one frame (←)"><svg viewBox="0 0 16 16"><path d="M10.5 3.5L6 8l4.500 4.500"/></svg></button>
+        <button id="play" aria-label="Play" title="Play or pause (space)"><svg viewBox="0 0 16 16"><path class="is-play" d="M4.500 3v10l8-5z"/><path class="is-pause" d="M5 3v10M11 3v10"/></svg></button>
+        <button id="forward" aria-label="Forward one frame" title="Forward one frame (→)"><svg viewBox="0 0 16 16"><path d="M5.500 3.500L10 8l-4.500 4.500"/></svg></button>
+        <button id="next-part" aria-label="Next part" title="Next part"><svg viewBox="0 0 16 16"><path d="M13 3v10M3 3.500v9L10 8z"/></svg></button>
+      </div>
+      <label class="frame">Frame <input id="frame" inputmode="numeric" autocomplete="off" aria-label="Go to frame"> <span id="total"></span></label>
+      <span id="clock"></span>
+      <div id="speeds" role="radiogroup" aria-label="Speed"></div>
+      <button id="sound" aria-label="Mute" title="Sound" hidden><svg viewBox="0 0 16 16"><path d="M2.500 6v4h2.500l3.500 3V3L5 6z"/><path class="waves" d="M11 5.500q2 2.500 0 5M13 3.800q3.200 4.200 0 8.400"/></svg></button>
+    </div>
+
+    <form id="composer">
+      <div id="target" role="radiogroup" aria-label="What this prompt is about"></div>
+      <textarea id="words" rows="2" aria-label="Prompt" placeholder="What should change?"></textarea>
+      <div class="row">
+        <p id="hint"></p>
+        <button type="submit" id="save" title="Save (Enter)">Save</button>
+        <button type="button" id="send" class="mine" title="Send now (Ctrl + Enter)">Send now</button>
+      </div>
+    </form>
+  </section>
+
+  <section id="prompts" aria-labelledby="prompts-title">
+    <div class="bar">
+      <h2 id="prompts-title">Prompts</h2>
+      <button id="send-all" class="mine" hidden></button>
+    </div>
+    <div id="spec-edits" hidden></div>
+    <ol id="cards"></ol>
+    <p id="no-prompts">Pause on any frame, or pick a part of the spec, and say what should change. Saved prompts wait here until you send them.</p>
+  </section>
+</main>
+
+<dialog id="render-dialog" aria-labelledby="render-title">
+  <form method="dialog">
+    <h2 id="render-title">Render at full quality</h2>
+    <fieldset id="heights"><legend>Size</legend></fieldset>
+    <fieldset id="scope"><legend>What</legend></fieldset>
+    <p id="render-note"></p>
+    <div class="row">
+      <button value="cancel">Close</button>
+      <button value="go" class="solid" id="start-render">Render</button>
+    </div>
+  </form>
+</dialog>
+
+<p id="toast" role="alert" hidden></p>
+<script type="module" src="/app.js"></script>
+</body>
+</html>

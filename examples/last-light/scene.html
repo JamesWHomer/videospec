@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<style>html, body { margin: 0; background: #000; } canvas { display: block; }</style>
+<canvas id="c"></canvas>
+
+<script id="world" type="x-shader">#version 300 es
+precision highp float;
+precision highp int;
+uniform vec2 uRes, uJitter, uLens;
+uniform vec3 uEye, uAim;
+uniform float uT, uZoom, uFocus, uAperture, uWeight, uNight, uLamp, uBeam, uBeamAngle, uBeamTilt;
+uniform float uStar; // 0 to 1 along its path, below 0 for none
+uniform vec4 uBoat; // x, z, heading, 1 if there is a boat
+uniform int uPass;
+out vec4 color;
+
+const vec3 LAMP = vec3(0., 2.41, 0.);
+const vec3 WARM = vec3(1., .74, .40);
+#define rot(a) mat2(cos(a), -sin(a), sin(a), cos(a))
+
+uint pcg(uint v) { uint s = v * 747796405u + 2891336453u; uint w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u; return (w >> 22u) ^ w; }
+float hash(ivec3 p) { return float(pcg(uint(p.x) + pcg(uint(p.y) + pcg(uint(p.z))))) / 4294967295.; }
+float noise(vec3 p) {
+  ivec3 i = ivec3(floor(p)); vec3 f = fract(p); f = f * f * (3. - 2. * f);
+  #define H(a, b, c) hash(i + ivec3(a, b, c))
+  return mix(mix(mix(H(0,0,0), H(1,0,0), f.x), mix(H(0,1,0), H(1,1,0), f.x), f.y), mix(mix(H(0,0,1), H(1,0,1), f.x), mix(H(0,1,1), H(1,1,1), f.x), f.y), f.z);
+}
+
+float smin(float a, float b, float k) { float h = max(k - abs(a - b), 0.) / k; return min(a, b) - h * h * k * .25; }
+float box(vec3 p, vec3 b, float r) { vec3 q = abs(p) - b + r; return length(max(q, 0.)) + min(max(q.x, max(q.y, q.z)), 0.) - r; }
+float disc(vec3 p, float h, float r) { vec2 d = abs(vec2(length(p.xz), p.y)) - vec2(r, h); return min(max(d.x, d.y), 0.) + length(max(d, 0.)); }
+float egg(vec3 p, vec3 r) { float k0 = length(p / r), k1 = length(p / (r * r)); return k0 * (k0 - 1.) / k1; }
+float cone(vec3 p, float h, float r1, float r2) {
+  vec2 q = vec2(length(p.xz), p.y), k1 = vec2(r2, h), k2 = vec2(r2 - r1, 2. * h);
+  vec2 ca = vec2(q.x - min(q.x, q.y < 0. ? r1 : r2), abs(q.y) - h), cb = q - k1 + k2 * clamp(dot(k1 - q, k2) / dot(k2, k2), 0., 1.);
+  return (cb.x < 0. && ca.y < 0. ? -1. : 1.) * sqrt(min(dot(ca, ca), dot(cb, cb)));
+}
+vec3 around(vec3 p, float n) { float a = 6.2831853 / n, t = mod(atan(p.x, p.z) + a * .5, a) - a * .5; return vec3(sin(t), 0., cos(t)) * length(p.xz) + vec3(0., p.y, 0.); }
+vec2 U(vec2 a, vec2 b) { return a.x < b.x ? a : b; }
+
+float swell(vec2 p) {
+  return .034 * sin(p.x * 1.3 + uT * .9) + .028 * sin(dot(p, vec2(-1.1, 2.1)) - uT * 1.1) + .013 * sin(dot(p, vec2(4.9, 2.4)) + uT * 1.7) + .008 * sin(dot(p, vec2(-5.2, 7.3)) - uT * 2.1);
+}
+
+float rock(vec3 p) {
+  float d = egg(p - vec3(0., -.12, 0.), vec3(1.25, .74, 1.08));
+  d = smin(d, egg(p - vec3(.95, -.22, .5), vec3(.66, .5, .55)), .22);
+  d = smin(d, egg(p - vec3(-.95, -.12, .15), vec3(.7, .58, .72)), .25);
+  d = smin(d, egg(p - vec3(1.75, -.2, .95), vec3(.3, .3, .26)), .08);
+  if (d > .5) return d - .2;
+  return d - noise(p * 2.6) * .17 - noise(p * 6.5) * .05 + .08;
+}
+
+// Materials: 1 sea, 2 rock, 3 tower, 4 iron, 5 lens, 6 roof, 7 wall, 8 tiles, 9 window, 10 hull, 11 cabin, 12 lantern, 14 door
+vec2 boat(vec3 p) {
+  p -= vec3(uBoat.x, swell(uBoat.xy) + .015, uBoat.y);
+  float far = length(p) - .9;
+  if (far > .3) return vec2(far, 10.);
+  p.xz *= rot(uBoat.z);
+  p.xy *= rot(.06 * sin(uT * 1.3)); p.yz *= rot(.05 * sin(uT * 1.05 + 1.));
+  vec3 q = p; q.y -= .16 * q.z * q.z;
+  float flare = 1.35 - q.y * 1.6;
+  float side = length(vec2(abs(q.x) * flare + .60, q.z)) - .80;
+  side = max(side, -q.z - .36);
+  float hull = max(side, abs(q.y - .05) - .13) * .7;
+  hull = max(hull, -max(side + .035, .13 - q.y) * .7) - .008;
+  vec2 d = vec2(hull, 10.);
+  d = U(d, vec2(box(p - vec3(0., .20, -.10), vec3(.085, .11, .12), .02), 11.));
+  d = U(d, vec2(box(p - vec3(0., .325, -.10), vec3(.115, .014, .15), .012), 6.));
+  d = U(d, vec2(box(p - vec3(0., .235, .021), vec3(.05, .035, .006), .004), 9.));
+  d = U(d, vec2(disc(p - vec3(0., .34, .14), .27, .010), 4.));
+  d = U(d, vec2(length(p - vec3(0., .625, .14)) - .026, 12.));
+  return d;
+}
+
+vec2 things(vec3 p) {
+  vec2 d = vec2(rock(p), 2.);
+  float r = length(p.xz);
+  if (r < 2. && p.y < 3.2) {
+    vec3 w = p; w.xz += .006 * sin(p.y * 5. + vec2(0., 2.));
+    d = U(d, vec2(cone(w - vec3(0., 1.28, 0.), .87, .42, .265) - .01, 3.));
+    d = U(d, vec2(cone(p - vec3(0., 2.10, 0.), .05, .27, .37) - .01, 4.));
+    d = U(d, vec2(disc(p - vec3(0., 2.175, 0.), .018, .40) - .008, 4.));
+    vec3 a = around(p, 14.);
+    d = U(d, vec2(disc(a - vec3(0., 2.28, .375), .09, .008), 4.));
+    d = U(d, vec2(length(vec2(r - .375, p.y - 2.37)) - .011, 4.));
+    d = U(d, vec2(length(vec2(r - .375, p.y - 2.285)) - .007, 4.));
+    d = U(d, vec2(disc(p - vec3(0., 2.225, 0.), .04, .21) - .008, 6.));
+    vec3 b = around(p, 8.);
+    d = U(d, vec2(disc(b - vec3(0., 2.42, .205), .18, .011), 4.));
+    d = U(d, vec2(egg(p - LAMP, vec3(.105, .135, .105)) - .004 * sin(p.y * 150.), 5.));
+    d = U(d, vec2(cone(p - vec3(0., 2.70, 0.), .10, .27, .035) - .012, 6.));
+    d = U(d, vec2(length(p - vec3(0., 2.845, 0.)) - .036, 6.));
+    d = U(d, vec2(box(p - vec3(0., .72, .385), vec3(.085, .16, .05), .03), 14.));
+    vec3 g = p - vec3(.0, 1.42, .335); d = U(d, vec2(box(g, vec3(.045, .065, .03), .015), 9.));
+    vec3 h = p - vec3(-.80, .60, .22); h.xz *= rot(-.35);
+    d = U(d, vec2(box(h, vec3(.26, .19, .20), .02), 7.));
+    vec3 k = h - vec3(0., .19, 0.); k.z = abs(k.z);
+    d = U(d, vec2(max(box(vec3(k.x, (k.y - .115) * .83 + k.z * .56, k.z * .83 - (k.y - .115) * .56), vec3(.30, .018, .29), .012), -k.y - .06), 8.));
+    d = U(d, vec2(max(max(abs(h.x) - .245, k.y * .83 + k.z * .56 - .1), -k.y), 7.));
+    d = U(d, vec2(box(h - vec3(.10, .02, .20), vec3(.05, .055, .008), .008), 9.));
+    d = U(d, vec2(box(h - vec3(-.10, -.05, .20), vec3(.05, .11, .008), .008), 14.));
+    d = U(d, vec2(box(h - vec3(-.15, .34, -.05), vec3(.035, .09, .035), .01), 7.));
+  }
+  if (uBoat.w > .5) d = U(d, boat(p));
+  return d;
+}
+vec2 map(vec3 p) { return U(things(p), vec2((p.y - swell(p.xz)) * .85, 1.)); }
+
+vec3 normal(vec3 p, float t) {
+  vec2 e = vec2(1., -1.) * max(.0008, .0006 * t);
+  return normalize(e.xyy * map(p + e.xyy).x + e.yyx * map(p + e.yyx).x + e.yxy * map(p + e.yxy).x + e.xxx * map(p + e.xxx).x);
+}
+vec2 march(vec3 ro, vec3 rd, int steps, float far) {
+  float t = .01; vec2 h = vec2(0.);
+  for (int i = 0; i < steps; i++) { h = map(ro + rd * t); if (h.x < .0006 * (1. + t) || t > far) break; t += h.x * .9; }
+  return t > far ? vec2(-1., 0.) : vec2(t, h.y);
+}
+float shadow(vec3 p, vec3 l, float far, float soft) {
+  float s = 1., t = .03;
+  for (int i = 0; i < 28; i++) { float h = things(p + l * t).x; s = min(s, soft * h / t); t += clamp(h, .02, .35); if (s < .01 || t > far) break; }
+  s = clamp(s, 0., 1.); return s * s * (3. - 2. * s);
+}
+float nooks(vec3 p, vec3 n) { float o = 0., k = 1.; for (int i = 1; i < 6; i++) { float h = .035 * float(i * i) * .6; o += (h - map(p + n * h).x) * k; k *= .62; } return clamp(1. - 2.1 * o, 0., 1.); }
+
+vec3 sunDir() { return normalize(mix(vec3(-.86, .27, .24), vec3(-.80, .50, .16), uNight)); }
+vec3 sunLight() { return mix(vec3(3.0, 1.62, .86), vec3(.085, .14, .27), smoothstep(0., .8, uNight)); }
+vec3 sky(vec3 rd) {
+  float y = max(rd.y, 0.);
+  vec3 dusk = mix(mix(vec3(1.02, .60, .38), vec3(.66, .47, .53), smoothstep(0., .22, y)), vec3(.20, .27, .46), smoothstep(.12, .75, y));
+  vec3 sun = sunDir(); dusk += vec3(1., .46, .18) * .55 * pow(max(dot(normalize(rd * vec3(1., .5, 1.)), normalize(sun * vec3(1., .2, 1.))), 0.), 6.) * exp(-y * 4.);
+  vec3 night = mix(vec3(.030, .060, .125), vec3(.006, .012, .038), smoothstep(0., .6, y));
+  vec3 g = rd * 90.; ivec3 c = ivec3(floor(g)); float s = hash(c);
+  vec3 at = (vec3(c) + .5 + .5 * (vec3(hash(c + 7), hash(c + 13), hash(c + 29)) - .5));
+  night += vec3(.8, .88, 1.) * step(.985, s) * smoothstep(.32, .0, length(g - at)) * (.25 + 1.1 * hash(c + 3)) * smoothstep(.02, .25, y);
+  if (uStar >= 0.) {
+    vec3 a = vec3(-.622, .30, -.838), b = vec3(-.133, .17, -1.015), head = mix(a, b, uStar), tail = mix(a, b, max(uStar - .30, 0.)), l = head - tail;
+    vec3 q = rd * length(head) - tail; float k = clamp(dot(q, l) / max(dot(l, l), 1e-5), 0., 1.), off = length(q - l * k);
+    float life = smoothstep(0., .15, uStar) * smoothstep(1., .65, uStar);
+    night += vec3(.85, .92, 1.) * life * (2.2 * k * k * k * smoothstep(.0045, .0, off) + .35 * k * k * exp(-off * 90.));
+  }
+  return mix(dusk, night, uNight);
+}
+
+vec3 beamDir() { return normalize(vec3(sin(uBeamAngle), -uBeamTilt, cos(uBeamAngle))); }
+float inBeam(vec3 p) {
+  vec3 v = p - LAMP, d = beamDir(); float along = dot(v, d);
+  if (along < 0.) return 0.;
+  float wide = .06 + .095 * along, off = length(v - d * along);
+  return smoothstep(wide, wide * .25, off) * uBeam;
+}
+
+vec3 lit(vec3 p, vec3 n, float m, vec3 rd) {
+  vec3 a = vec3(.8); float gloss = .15;
+  if (m < 2.5) { a = mix(vec3(.30, .27, .29), vec3(.44, .39, .37), noise(p * 5.)); a = mix(a, vec3(.30, .38, .22), smoothstep(.55, .85, n.y + .35 * noise(p * 4.) - .1) * smoothstep(.28, .5, p.y)); a *= mix(.45, 1., smoothstep(.02, .16, p.y)); }
+  else if (m < 3.5) { float s = p.y + .012 * noise(p * 9.); a = fract((s - .42) * 1.17) < .5 ? vec3(.84, .79, .70) : vec3(.72, .16, .11); }
+  else if (m < 4.5) { a = vec3(.13, .14, .16); gloss = .4; }
+  else if (m < 5.5) { a = vec3(.62, .60, .52); gloss = .8; }
+  else if (m < 6.5) { a = vec3(.70, .15, .10); gloss = .35; }
+  else if (m < 7.5) a = vec3(.84, .79, .70);
+  else if (m < 8.5) a = vec3(.27, .33, .40) * (.85 + .3 * noise(p * vec3(9., 30., 9.)));
+  else if (m < 9.5) { a = vec3(.10, .12, .16); gloss = .7; }
+  else if (m < 10.5) { a = vec3(.16, .36, .46); if (noise(p * 14.) > .8) a *= .92; }
+  else if (m < 11.5) a = vec3(.86, .80, .68);
+  else if (m > 13.5) a = vec3(.22, .34, .38);
+  a *= .93 + .14 * noise(p * 22.); // thumbed clay
+
+  float ao = nooks(p, n);
+  vec3 s = sunDir();
+  float d = max(dot(n, s), 0.); if (d > 0.) d *= shadow(p + n * .004, s, 5., 9.);
+  vec3 h = normalize(s - rd);
+  vec3 c = a * sunLight() * (d + gloss * .5 * pow(max(dot(n, h), 0.), 40.) * d);
+  c += a * ao * mix(vec3(.36, .36, .50), vec3(.030, .050, .105), uNight) * (.65 + .35 * n.y);
+  c += a * ao * mix(vec3(.17, .10, .08), vec3(.004, .010, .016), uNight) * max(-n.y + .3, 0.);
+  c += mix(vec3(.60, .42, .38), vec3(.03, .055, .10), uNight) * .22 * pow(1. - max(dot(n, -rd), 0.), 4.) * ao;
+
+  if (uLamp > 0.) { // spill from the lamp onto what is near it
+    vec3 l = LAMP - p; float r = length(l); l /= r;
+    float k = max(dot(n, l), 0.);
+    if (k > 0. && r > .16) k *= shadow(p + n * .006, l, r - .15, 12.);
+    c += a * WARM * uLamp * k * .75 / (.06 + r * r);
+  }
+  float b = inBeam(p);
+  if (b > 0.) c += a * WARM * b * (max(dot(n, -beamDir()), 0.) * .85 + .15) * 3.4 / (1. + .010 * dot(p - LAMP, p - LAMP));
+  if (m > 4.5 && m < 5.5) c = mix(c, WARM * (2.6 + 4. * pow(max(dot(n, -rd), 0.), 2.)), uLamp);
+  if (m > 8.5 && m < 9.5) c += vec3(1., .60, .24) * 1.5 * smoothstep(.35, .7, uNight);
+  if (m > 11.5 && m < 12.5) c = vec3(1., .66, .30) * mix(.6, 3., uNight);
+  return c;
+}
+
+vec3 halo(vec3 ro, vec3 rd, float far) {
+  float t = clamp(dot(LAMP - ro, rd), 0., far); vec3 v = ro + rd * t - LAMP; float d2 = dot(v, v), away = length(ro - LAMP);
+  vec3 c = WARM * uLamp * (.010 / (d2 + .012 + away * .0006) + .05 * exp(-d2 * 1.6)) * smoothstep(0., .5, far - t + .45);
+  if (uBoat.w > .5) { vec3 b = vec3(uBoat.x + .14 * sin(uBoat.z), .64 + swell(uBoat.xy), uBoat.y + .14 * cos(uBoat.z)); float u = clamp(dot(b - ro, rd), 0., far); vec3 w = ro + rd * u - b; c += vec3(1., .6, .28) * uNight * .0009 / (dot(w, w) + .0022); }
+  return c;
+}
+vec3 beam(vec3 ro, vec3 rd, float far, float r) {
+  if (uBeam <= 0.) return vec3(0.);
+  far = min(far, 34.); float s = 0.; const int N = 26;
+  for (int i = 0; i < N; i++) { vec3 p = ro + rd * far * (float(i) + r) / float(N); vec3 v = p - LAMP; float b = inBeam(p); s += b * b / (.35 + length(v) * .55) * (.75 + .5 * noise(p * .9 + uT * .15)); }
+  return WARM * s * far / float(N) * .30;
+}
+vec3 haze(vec3 c, vec3 rd, float t) { return mix(c, sky(normalize(vec3(rd.x, .015, rd.z))), 1. - exp(-t * t * mix(.0011, .0016, uNight))); }
+
+vec3 sea(vec3 p, vec3 rd, float t) {
+  float e = .01 + t * .002;
+  vec3 n = normalize(vec3(swell(p.xz - vec2(e, 0.)) - swell(p.xz + vec2(e, 0.)), 2. * e, swell(p.xz - vec2(0., e)) - swell(p.xz + vec2(0., e))));
+  float fine = exp(-t * .10);
+  vec2 q = p.xz * rot(.7), z = vec2(0.); float k = .5;
+  for (int i = 0; i < 4; i++) { z += k * (vec2(noise(vec3(q * 5., uT * .7)), noise(vec3(q * 5. + 40., uT * .7))) - .5); q = q * rot(1.1) * 1.83 + 3.1; k *= .62; }
+  n.xz += fine * .085 * z;
+  n = normalize(n);
+  vec3 s = sunDir(), r = reflect(rd, n); r.y = abs(r.y);
+  float f = .03 + .97 * pow(1. - max(dot(n, -rd), 0.), 5.);
+  vec2 hit = march(p + n * .02, r, 60, 16.);
+  vec3 up = hit.x > 0. && hit.y > 1.5 ? haze(lit(p + r * hit.x, normal(p + r * hit.x, hit.x), hit.y, r), r, hit.x) : sky(r);
+  up += halo(p, r, hit.x > 0. ? hit.x : 60.);
+  float dark = shadow(p + vec3(0., .02, 0.), s, 5., 7.);
+  vec3 body = mix(vec3(.055, .165, .20), vec3(.004, .015, .030), uNight) * (.6 + .4 * dark);
+  body += mix(vec3(.10, .17, .15), vec3(.002, .008, .012), uNight) * smoothstep(-.05, .08, p.y) * dark;
+  vec3 c = mix(body, up, f);
+  c += sunLight() * pow(max(dot(r, s), 0.), mix(220., 60., uNight)) * dark * mix(1.6, .45, uNight);
+  float edge = rock(p) + .05 * sin(uT * 1.2 + noise(p * 2.) * 6.) * .5;
+  float foam = smoothstep(.13, .05, edge + .10 * noise(vec3(p.xz * 9., uT * .5)) - .03) + .55 * smoothstep(.03, .0, abs(edge - .20 - .05 * noise(p * 5.)));
+  if (uBoat.w > .5) foam += .5 * smoothstep(.055, .0, boat(p).x);
+  c = mix(c, mix(vec3(.80, .70, .68), vec3(.06, .09, .14), uNight) * (.55 + .45 * dark) + WARM * inBeam(p) * .5, clamp(foam, 0., 1.) * .85);
+  float b = inBeam(p);
+  c += mix(WARM, vec3(.75, .95, .85), .25) * b * (.085 + .75 * pow(max(dot(r, -beamDir()), 0.), 7.) + 1.1 * max(z.x + z.y, 0.) * fine) * .9;
+  return c;
+}
+
+void main() {
+  vec2 uv = (2. * (gl_FragCoord.xy + uJitter) - uRes) / uRes.y;
+  vec3 w = normalize(uAim - uEye), u = normalize(cross(w, vec3(0., 1., 0.))), v = cross(u, w);
+  vec3 rd = normalize(uv.x * u + uv.y * v + uZoom * w);
+  vec3 focus = uEye + rd * uFocus / dot(rd, w);
+  vec3 ro = uEye + (u * uLens.x + v * uLens.y) * uAperture;
+  rd = normalize(focus - ro);
+  float r = hash(ivec3(gl_FragCoord.xy, uPass));
+
+  vec2 h = march(ro, rd, 170, 60.);
+  vec3 c; float t = h.x;
+  if (t < 0.) { t = 60.; c = sky(rd); if (rd.y < .0) c = sky(vec3(rd.x, .015, rd.z)); }
+  else { vec3 p = ro + rd * t; c = h.y < 1.5 ? sea(p, rd, t) : lit(p, normal(p, t), h.y, rd); c = haze(c, rd, t); }
+  c += halo(ro, rd, t) + beam(ro, rd, t, r);
+  color = vec4(min(c, vec3(24.)) * uWeight, 1.);
+}
+</script>
+
+<script id="develop" type="x-shader">#version 300 es
+precision highp float;
+uniform sampler2D uLight; uniform vec2 uRes; uniform float uFrame, uFade, uSoft;
+out vec4 color;
+float hash(vec2 p) { vec3 q = fract(vec3(p.xyx) * .1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+void main() {
+  vec2 uv = gl_FragCoord.xy / uRes;
+  vec3 c = texelFetch(uLight, ivec2(gl_FragCoord.xy), 0).rgb;
+  vec3 glow = vec3(0.); // soft bloom
+  for (int i = 0; i < 40; i++) { float a = float(i) * 2.399963, r = sqrt(float(i) + .5) / 6.3; glow += max(textureLod(uLight, uv + vec2(cos(a), sin(a) * uRes.x / uRes.y) * r * .045, uSoft).rgb - .9, 0.); }
+  c += min(glow / 40., vec3(3.)) * .35;
+  vec2 q = uv - .5; c *= 1. - .55 * dot(q, q);
+  c *= 1.02; c = (c * (2.51 * c + .03)) / (c * (2.43 * c + .59) + .14);
+  c = pow(clamp(c, 0., 1.), vec3(1. / 2.2)) * uFade;
+  c += (hash(gl_FragCoord.xy + fract(uFrame * .618) * 517.) - .5) * 3.2 / 255.;
+  color = vec4(c, 1.);
+}
+</script>
+
+<script>
+const q = new URLSearchParams(location.search);
+const W = +(q.get('width') ?? 854), H = +(q.get('height') ?? 480), fps = +(q.get('fps') ?? 24);
+const PASSES = q.get('quality') === 'final' ? 64 : 20;
+const mix = (a, b, k) => Array.isArray(a) ? a.map((x, i) => x + (b[i] - x) * k) : a + (b - a) * k;
+const step = (a, b, x) => { const k = Math.min(1, Math.max(0, (x - a) / (b - a))); return k * k * (3 - 2 * k); };
+const dist = (a, b) => Math.hypot(...a.map((x, i) => x - b[i]));
+
+// Each part of the spec: how long it is, and what the camera, light and boat do at time t.
+const SCENES = {
+  rock: { seconds: 5, clock: 0, at: (t) => {
+    const k = step(-1, 6, t);
+    return { eye: mix([3.9, 1.0, 6.6], [2.6, 1.15, 5.0], k), aim: mix([-.1, 1.18, 0], [-.05, 1.35, 0], k), zoom: 2.5, aperture: .045, night: .05 };
+  } },
+  lamp: { seconds: 4, clock: 5, at: (t) => {
+    const flick = (a, b, v) => (t > a && t < b ? v : 0);
+    const caught = step(2.15, 2.5, t) * (1 + .35 * Math.exp(-(t - 2.5) * 3) * (t > 2.5));
+    const lamp = Math.max(flick(.95, 1.06, .55), flick(1.50, 1.68, .75), caught);
+    return { eye: mix([1.35, 2.50, 1.95], [1.12, 2.62, 1.85], step(0, 4, t)), aim: [0, 2.46, 0], zoom: 3.1, aperture: .03, night: mix(.42, .60, t / 4), lamp };
+  } },
+  beam: { seconds: 5, clock: 9, at: (t) => ({
+    eye: mix([2.2, 7.6, 7.4], [1.0, 8.6, 7.9], step(-1, 6, t)), aim: [.1, .4, -.2], zoom: 2.35, aperture: .05, night: 1, lamp: 1, beam: 1, tilt: .42, angle: -1.15 + t * .95,
+  }) },
+  boat: { seconds: 7, clock: 14, at: (t) => {
+    const home = Math.atan2(-2.9, -13.26), found = Math.atan2(2.9, 13.26);
+    const heading = mix(home + 2.1, home, step(2.7, 5.9, t));
+    const go = step(3.2, 9, t) * 1.3;
+    return { eye: mix([4.55, .80, 16.3], [4.35, .92, 16.0], step(0, 7, t)), aim: mix([1.75, .72, 9.2], [1.6, .80, 8.6], step(1, 7, t)), zoom: 2.35, aperture: .02, focus: 3.5, night: 1, lamp: 1, beam: 1,
+      angle: found - 1.5 * (1 - step(-1.2, 2.6, t)), boat: [2.9 + Math.sin(home) * go, 13.26 + Math.cos(home) * go, heading, 1], star: t > 3.5 && t < 4.7 ? (t - 3.5) / 1.2 : -1, fade: 1 - step(6.2, 7, t) };
+  } },
+};
+const scene = SCENES[q.get('scene') ?? 'rock'];
+window.duration = scene.seconds;
+
+const canvas = document.getElementById('c');
+canvas.width = W; canvas.height = H;
+const gl = canvas.getContext('webgl2', { preserveDrawingBuffer: true, antialias: false, powerPreference: 'high-performance' });
+gl.getExtension('EXT_color_buffer_float');
+const deep = gl.getExtension('EXT_float_blend');
+gl.getExtension('OES_texture_float_linear');
+
+function program(id) {
+  const p = gl.createProgram();
+  for (const [type, src] of [[gl.VERTEX_SHADER, '#version 300 es\nvoid main() { gl_Position = vec4(vec2(gl_VertexID & 1, gl_VertexID >> 1) * 4. - 1., 0., 1.); }'], [gl.FRAGMENT_SHADER, document.getElementById(id).textContent]]) {
+    const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(`${id}: ${gl.getShaderInfoLog(s)}`);
+    gl.attachShader(p, s);
+  }
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  const at = {};
+  return { p, u: (name, ...v) => gl[`uniform${v.length}f`](at[name] ??= gl.getUniformLocation(p, name), ...v), i: (name, v) => gl.uniform1i(at[name] ??= gl.getUniformLocation(p, name), v) };
+}
+const world = program('world'), develop = program('develop');
+const light = gl.createTexture();
+gl.bindTexture(gl.TEXTURE_2D, light);
+gl.texStorage2D(gl.TEXTURE_2D, 8, deep ? gl.RGBA32F : gl.RGBA16F, W, H);
+for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, k, gl.CLAMP_TO_EDGE);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+const buffer = gl.createFramebuffer();
+gl.bindFramebuffer(gl.FRAMEBUFFER, buffer);
+gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, light, 0);
+gl.viewport(0, 0, W, H);
+
+const halton = (i, b) => { let f = 1, r = 0; while (i) { f /= b; r += f * (i % b); i = Math.floor(i / b); } return r; };
+
+window.renderAt = (t, frame) => {
+  gl.bindFramebuffer(gl.FRAMEBUFFER, buffer);
+  gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
+  gl.useProgram(world.p);
+  let s;
+  for (let i = 0; i < PASSES; i++) { // every pass is a slightly different moment, pixel and lens position: motion blur, antialiasing and focus at once
+    s = scene.at(t + ((i + .5) / PASSES) * .5 / fps);
+    const r = Math.sqrt((i + .5) / PASSES), a = i * 2.399963;
+    world.u('uRes', W, H); world.u('uJitter', halton(i + 1, 2) - .5, halton(i + 1, 3) - .5); world.u('uLens', r * Math.cos(a), r * Math.sin(a));
+    world.u('uEye', ...s.eye); world.u('uAim', ...s.aim); world.u('uZoom', s.zoom);
+    world.u('uFocus', s.focus ?? dist(s.eye, s.aim)); world.u('uAperture', s.aperture);
+    world.u('uT', scene.clock + t + ((i + .5) / PASSES) * .5 / fps); world.u('uNight', s.night); world.u('uStar', s.star ?? -1); world.u('uLamp', s.lamp ?? 0);
+    world.u('uBeam', s.beam ?? 0); world.u('uBeamAngle', s.angle ?? 0); world.u('uBeamTilt', s.tilt ?? .165); world.u('uBoat', ...(s.boat ?? [0, 0, 0, 0]));
+    world.u('uWeight', 1 / PASSES); world.i('uPass', i);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    if (i % 4 === 3) gl.finish();
+  }
+  gl.disable(gl.BLEND);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.useProgram(develop.p); develop.u('uSoft', Math.log2(H / 480) + 3);
+  develop.u('uRes', W, H); develop.u('uFrame', frame); develop.u('uFade', s.fade ?? 1);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  return canvas;
+};
+</script>

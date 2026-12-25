@@ -1,0 +1,579 @@
+// One small local server per spec. It owns all state, so any number of agents and browser
+// tabs can talk to it at once. Everything it knows is on disk in .videospec/<spec name>/.
+import http from 'node:http';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { parse, adopt, walk, wording, diff, showDiff } from './spec.mjs';
+import { run, ingest, join, still, sheet, checkTools } from './media.mjs';
+
+const UI = path.join(path.dirname(fileURLToPath(import.meta.url)), 'ui');
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.mp4': 'video/mp4', '.jpg': 'image/jpeg', '.png': 'image/png' };
+
+export const dataDir = (spec) => path.join(path.dirname(spec), '.videospec', path.basename(spec, path.extname(spec)));
+
+/** Something the caller got wrong: shown as is, without a stack. */
+class Problem extends Error {}
+
+export async function serve({ spec, port = 4747, browser = true, ...flags }) {
+  await checkTools();
+  const home = dataDir(spec);
+  const at = (...p) => path.join(home, ...p);
+  for (const d of ['clips', 'thumbs', 'stills', 'tmp']) fs.mkdirSync(at(d), { recursive: true });
+  fs.writeFileSync(path.join(home, '..', '.gitignore'), '*\n');
+
+  // ---------------------------------------------------------------- state
+
+  const S = {
+    size: [1920, 1080], fps: 24, preview: 480, n: 0,
+    tree: null, read: null, clips: {}, notes: {}, errors: {}, prompts: [], audio: null,
+    timeline: { version: 0, segs: [], total: 0, audio: false }, final: null, specSent: false,
+  };
+  try { Object.assign(S, JSON.parse(fs.readFileSync(at('state.json'), 'utf8'))); } catch { /* first run */ }
+  if (flags.size) S.size = flags.size.split('x').map(Number);
+  if (flags.fps) S.fps = Number(flags.fps);
+  if (flags.preview) S.preview = Number(flags.preview);
+  if (S.size.length !== 2 || !S.size.every((n) => n > 0)) throw new Error('--size looks like 1920x1080');
+  if (!Number.isInteger(S.fps) || S.fps < 1) throw new Error('--fps is a whole number, like 24');
+  if (S.final?.state === 'rendering') S.final = null;
+  S.notes = {};
+
+  const jobs = new Map(); // id -> { state, progress, abort }
+  const streams = new Set();
+  let waiter = null;
+  let lastSeen = 0;
+  let specText = '';
+
+  const dims = (short) => {
+    const k = short / Math.min(...S.size);
+    return { width: Math.round((S.size[0] * k) / 2) * 2, height: Math.round((S.size[1] * k) / 2) * 2, fps: S.fps };
+  };
+  const seconds = (frames) => (frames / S.fps).toFixed(2);
+
+  const save = () => {
+    fs.writeFileSync(at('state.json.new'), JSON.stringify(S, null, 1));
+    fs.renameSync(at('state.json.new'), at('state.json'));
+  };
+  let queued = null;
+  const changed = () => {
+    queued ??= setTimeout(() => { queued = null; save(); push('state', view()); }, 40);
+  };
+  const push = (event, data) => { for (const res of streams) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); };
+
+  // ---------------------------------------------------------------- spec
+
+  const trail = (id) => { // [root, ..., node]
+    let found = null;
+    walk(S.tree, (n, parents) => { if (n.id === id) found = [...parents, n]; });
+    return found;
+  };
+  const need = (id) => {
+    if (!id) throw new Problem('Which part? Give an id from `status`.');
+    const t = trail(id);
+    if (!t) throw new Problem(`No part called "${id}". Run status for the ids.`);
+    return t;
+  };
+
+  function readSpec() {
+    let text;
+    try { text = fs.readFileSync(spec, 'utf8'); } catch { return; } // mid-save or moved: keep the last one
+    if (S.tree && text === specText) return;
+    specText = text;
+    S.tree = adopt(parse(text, path.basename(spec, path.extname(spec))), S.tree);
+    S.read ??= text;
+    if (segments().map((s) => s.id).join() !== S.timeline.segs.map((s) => s.id).join()) assemble().catch(report);
+    changed();
+  }
+  const report = (e) => console.error(e.message);
+  const unread = () => diff(S.read, specText);
+
+  // ---------------------------------------------------------------- timeline
+
+  /** Clips in spec order. A clip covers its part and everything inside it. */
+  function segments(node = S.tree) {
+    const clip = S.clips[node.id];
+    if (clip) return [{ id: node.id, ver: clip.ver, frames: clip.frames }];
+    return node.children.flatMap((c) => segments(c));
+  }
+
+  let building = null, again = false;
+  function assemble() {
+    if (building) { again = true; return building; }
+    return (building = (async () => {
+      try { do { again = false; await assembleOnce(); } while (again); } finally { building = null; }
+    })());
+  }
+  async function assembleOnce() {
+    let start = 0;
+    const segs = segments().map((s) => { const seg = { ...s, start }; start += s.frames; return seg; });
+    const version = ++S.n;
+    const silent = !segs.some((s) => S.clips[s.id].audio);
+    if (segs.length) await join(segs.map((s) => clipBase(s)), at(`preview-${version}.mp4`), { silent, soundtrack: S.audio });
+    S.timeline = { version, segs, total: start, audio: !silent || !!S.audio };
+    changed();
+    // Files a player still has open cannot be removed on Windows; they go next time.
+    const keep = new Set(segs.map((s) => path.basename(clipBase(s))));
+    const old = fs.readdirSync(home).filter((f) => /^preview-\d+\.mp4$/.test(f)).sort((a, b) => b.match(/\d+/)[0] - a.match(/\d+/)[0]).slice(4);
+    for (const f of old) fs.rm(at(f), { force: true }, () => {});
+    for (const f of fs.readdirSync(at('clips'))) {
+      const base = f.replace(/\.(mp4|wav|jpg)$/, '');
+      const [, id, ver] = base.match(/^(.*)\.(\d+)$/) ?? [];
+      if (id && !keep.has(base) && S.clips[id]?.ver !== Number(ver) && !jobs.has(id)) fs.rm(at('clips', f), { force: true }, () => {});
+    }
+  }
+  const clipBase = ({ id, ver }) => at('clips', `${id}.${ver}`);
+
+  // ---------------------------------------------------------------- rendering
+
+  const slots = { free: Number(flags.jobs) || Math.max(2, Math.min(6, Math.floor(os.cpus().length / 4))), queue: [] };
+  async function slot(fn) {
+    if (slots.free) slots.free--; else await new Promise((go) => slots.queue.push(go));
+    try { return await fn(); } finally { const next = slots.queue.shift(); if (next) next(); else slots.free++; }
+  }
+
+  /** Run a part's kept command at some size. Returns the file it made. */
+  async function produce(clip, id, { size, quality, tag, signal, onProgress }) {
+    if (clip.file) return clip.file;
+    const out = at('tmp', `${id}.${tag}.mp4`);
+    const values = { out, ...size, quality };
+    const fill = (s) => s.replace(/\{(out|width|height|fps|quality)\}/g, (_, k) => values[k]);
+    fs.rmSync(out, { force: true });
+    await run(Array.isArray(clip.command) ? clip.command.map(fill) : fill(clip.command), {
+      cwd: clip.cwd, signal,
+      onText: (s) => { // "12/96" or "40%" anywhere in the output is progress
+        const m = [...s.matchAll(/(\d+)\s*\/\s*(\d+)|(\d+(?:\.\d+)?)\s*%/g)].pop();
+        if (m) onProgress(Math.min(1, m[3] ? m[3] / 100 : m[1] / m[2] || 0));
+      },
+    });
+    if (!fs.existsSync(out)) throw new Error(`The command finished but wrote nothing to {out} (${out}).`);
+    return out;
+  }
+
+  async function render(id, how) {
+    const parts = need(id);
+    const node = parts.at(-1);
+    const above = parts.slice(0, -1).find((p) => S.clips[p.id]);
+    if (above) throw new Problem(`"${above.id}" already has a clip that covers "${id}". Render "${above.id}" instead, or run: drop ${above.id}`);
+    jobs.get(id)?.abort.abort();
+    const job = { state: 'queued', progress: 0, abort: new AbortController() };
+    jobs.set(id, job);
+    delete S.errors[id];
+    changed();
+    const ver = ++S.n;
+    const said = wording(node); // what the spec asks for now, not when the render ends
+    const base = clipBase({ id, ver });
+    const signal = job.abort.signal;
+    try {
+      const made = await slot(async () => {
+        job.state = 'rendering';
+        changed();
+        let last = 0;
+        const file = await produce(how, id, { size: dims(S.preview), quality: 'preview', tag: ver, signal, onProgress: (p) => {
+          job.progress = p;
+          if (Date.now() - last > 120) { last = Date.now(); push('progress', { id, progress: p }); }
+        } });
+        const info = await ingest(file, base, { ...dims(S.preview), signal });
+        if (!how.file) await fsp.rm(file, { force: true });
+        return info;
+      });
+      const picks = await sheet(`${base}.mp4`, made.frames, `${base}.jpg`);
+      if (jobs.get(id) !== job) throw new Error('Cancelled');
+      S.clips[id] = { ver, ...how, frames: made.frames, audio: made.audio, said };
+      walk(node, (n) => { delete S.notes[n.id]; delete S.errors[n.id]; if (n !== node) delete S.clips[n.id]; });
+      jobs.delete(id);
+      await assemble();
+      return `${id}: ${made.frames} frames, ${seconds(made.frames)}s, now in the video.\nLook at it: ${base}.jpg (frames ${picks.join(', ')})\nClip: ${base}.mp4`;
+    } catch (e) {
+      if (jobs.get(id) === job) { jobs.delete(id); if (!signal.aborted) S.errors[id] = e.message; }
+      changed();
+      if (signal.aborted) return `${id}: stopped, a newer render replaced it.`;
+      throw new Problem(`${id} failed to render:\n${e.message}`);
+    }
+  }
+
+  function marksFor(id, marks) {
+    const inside = new Set();
+    walk(need(id).at(-1), (n) => { if (n.id !== id) inside.add(n.id); });
+    return Object.fromEntries(marks.map((m) => {
+      const [, child, sec] = m.match(/^(.+)=([\d.]+)$/) ?? [];
+      if (!child || !inside.has(child)) throw new Problem(`--mark ${m}: use child=seconds, with a part inside "${id}".`);
+      return [child, Math.round(Number(sec) * S.fps)];
+    }));
+  }
+
+  let finalAbort = null;
+  function final(height, id = 'video') {
+    if (S.final?.state === 'rendering') throw new Problem('A full quality render is already running.');
+    if (!(height >= 144 && height <= 4320)) throw new Problem('Give a height between 144 and 4320, like 1080.');
+    const node = need(id).at(-1);
+    const segs = segments(node);
+    if (!segs.length) throw new Problem('Nothing has been rendered yet.');
+    const file = `${path.basename(spec, path.extname(spec))}${id === 'video' ? '' : `-${id}`}-${height}p.mp4`;
+    const abort = (finalAbort = new AbortController());
+    const signal = abort.signal;
+    const job = (S.final = { state: 'rendering', progress: 0, height, title: node.text, file });
+    changed();
+    const size = dims(height);
+    const dir = at('tmp', `final-${++S.n}`);
+    const done = segs.map(() => 0);
+    let last = 0;
+    const tell = () => {
+      const sum = segs.reduce((s, seg) => s + seg.frames, 0);
+      job.progress = segs.reduce((s, seg, i) => s + done[i] * seg.frames, 0) / sum;
+      if (Date.now() - last > 200) { last = Date.now(); push('final', job); }
+    };
+    return (async () => {
+      try {
+        fs.mkdirSync(dir, { recursive: true });
+        const outDir = path.join(path.dirname(spec), 'renders');
+        fs.mkdirSync(outDir, { recursive: true });
+        const parts = await Promise.all(segs.map((seg, i) => slot(async () => {
+          const clip = S.clips[seg.id];
+          const made = await produce(clip, seg.id, { size, quality: 'final', tag: `final-${S.n}`, signal, onProgress: (p) => { done[i] = p * 0.95; tell(); } });
+          const base = path.join(dir, String(i));
+          const info = await ingest(made, base, { ...size, final: true, signal });
+          if (!clip.file) await fsp.rm(made, { force: true });
+          done[i] = 1;
+          tell();
+          return { base, small: info.source.height < size.height * 0.9, id: seg.id, ...info };
+        }).catch((e) => { if (!signal.aborted) { job.error = `${seg.id}: ${e.message}`; abort.abort(); } throw e; })));
+        const from = S.timeline.segs.find((s) => s.id === segs[0].id)?.start ?? 0;
+        await join(parts.map((p) => p.base), path.join(outDir, file), { silent: !parts.some((p) => p.audio), soundtrack: S.audio, from: from / S.fps, signal });
+        const small = parts.filter((p) => p.small).map((p) => p.id);
+        Object.assign(job, { state: 'done', progress: 1, path: path.join(outDir, file), stamp: Date.now(), small });
+        return `Rendered ${job.path}${small.length ? `\nScaled up from a smaller source: ${small.join(', ')}` : ''}`;
+      } catch (e) {
+        if (job.error || !signal.aborted) {
+          Object.assign(job, { state: 'failed', error: job.error ?? e.message });
+          throw new Problem(`Full quality render failed. ${job.error}`);
+        }
+        S.final = null;
+        return 'Full quality render cancelled.';
+      } finally {
+        fs.rm(dir, { recursive: true, force: true }, () => {});
+        changed();
+      }
+    })();
+  }
+
+  // ---------------------------------------------------------------- prompts
+
+  async function addPrompt({ node, frame, region, text, send }) {
+    text = String(text ?? '').trim();
+    if (!text) throw new Problem('The prompt is empty.');
+    const p = { id: `p${(S.lastPrompt = (S.lastPrompt ?? 0) + 1)}`, node, where: need(node).map((n) => n.text), text, state: 'draft', at: Date.now() };
+    if (frame) {
+      const clip = S.clips[frame.clip];
+      if (!clip) throw new Problem('That frame is no longer in the video.');
+      const local = Math.max(0, Math.min(clip.frames - 1, Math.round(frame.local)));
+      const seg = S.timeline.segs.find((s) => s.id === frame.clip);
+      p.frame = { clip: frame.clip, local, global: (seg?.start ?? 0) + local };
+      if (region) p.region = Object.fromEntries(['x', 'y', 'w', 'h'].map((k) => [k, Math.max(0, Math.min(1, Number(region[k]) || 0))]));
+      // What the human was looking at, kept even after the clip is replaced.
+      await still(`${clipBase({ id: frame.clip, ver: clip.ver })}.mp4`, local, S.fps, at('stills', `${p.id}.png`), { box: p.region });
+    }
+    S.prompts.push(p);
+    if (send) sendPrompts([p.id]); else changed();
+    return p;
+  }
+
+  function sendPrompts(ids, withSpec = false) {
+    for (const p of S.prompts) if (p.state === 'draft' && (!ids || ids.includes(p.id))) p.state = 'sent';
+    if (withSpec && unread().length) S.specSent = true;
+    changed();
+    setTimeout(deliver, 60);
+  }
+
+  const pct = (n) => `${Math.round(n * 100)}%`;
+  function describe(p) {
+    const lines = [`[${p.id}] ${p.where.join(' > ')}  (id: ${p.node})`];
+    if (p.frame) {
+      lines.push(`  frame ${p.frame.global} of the video = frame ${p.frame.local} (${(p.frame.local / S.fps).toFixed(3)}s) of clip "${p.frame.clip}"`);
+      if (p.region) lines.push(`  boxed area: x ${pct(p.region.x)} to ${pct(p.region.x + p.region.w)}, y ${pct(p.region.y)} to ${pct(p.region.y + p.region.h)}`);
+      lines.push(`  what they saw: ${at('stills', `${p.id}.png`)}`);
+    } else lines.push(p.node === 'video' ? '  about the whole video' : '  about this whole part');
+    lines.push(`  "${p.text}"`);
+    return lines.join('\n');
+  }
+
+  /** Hand everything sent so far to the waiting agent. */
+  function deliver() {
+    if (!waiter) return;
+    const sent = S.prompts.filter((p) => p.state === 'sent');
+    if (!sent.length && !S.specSent) return;
+    const text = [];
+    if (sent.length) text.push(`${sent.length} prompt${sent.length > 1 ? 's' : ''} from the human:\n`, sent.map(describe).join('\n\n'));
+    if (S.specSent) text.push(`${sent.length ? '\n' : ''}The human edited the spec and wants it built:\n\n${showDiff(unread())}`);
+    text.push('\nStart another wait now, then do these. Close each prompt with done.');
+    const { reply } = waiter;
+    waiter = null;
+    for (const p of sent) p.state = 'seen';
+    if (S.specSent) { S.read = specText; S.specSent = false; }
+    save(); // on disk first: if anything stops now, status still lists them as open
+    reply(text.join('\n'));
+    changed();
+  }
+
+  // ---------------------------------------------------------------- what the UI sees
+
+  function agentState() {
+    const recent = Date.now() - lastSeen < 5 * 60e3;
+    const busy = jobs.size || Object.keys(S.notes).length || S.prompts.some((p) => p.state === 'seen');
+    if (waiter) return busy ? 'working' : 'ready';
+    return recent ? 'working' : 'away';
+  }
+
+  function view() {
+    const { timeline } = S;
+    const ranges = new Map();
+    const place = (node, start, end, marks) => { // parts inside one clip, where the agent said they start
+      ranges.set(node.id, { start, end });
+      const marked = node.children.filter((c) => marks?.[c.id] !== undefined);
+      const base = timeline.segs.find((s) => start >= s.start && start < s.start + s.frames)?.start ?? 0;
+      marked.forEach((c, i) => place(c, Math.min(end, base + marks[c.id]), i + 1 < marked.length ? Math.min(end, base + marks[marked[i + 1].id]) : end, marks));
+    };
+    const visit = (node) => {
+      const seg = timeline.segs.find((s) => s.id === node.id);
+      if (seg) return place(node, seg.start, seg.start + seg.frames, S.clips[node.id]?.marks);
+      node.children.forEach(visit);
+      const inner = node.children.map((c) => ranges.get(c.id)).filter(Boolean);
+      if (inner.length) ranges.set(node.id, { start: inner[0].start, end: inner.at(-1).end });
+    };
+    visit(S.tree);
+
+    const parts = [];
+    walk(S.tree, (n, parents) => {
+      const clip = S.clips[n.id];
+      const job = jobs.get(n.id);
+      const range = ranges.get(n.id);
+      const part = { id: n.id, parent: parents.at(-1)?.id ?? null, depth: parents.length, text: n.text, body: n.body, kind: n.kind, leaf: !n.children.length };
+      if (range) {
+        Object.assign(part, range);
+        const mid = Math.floor(range.start + (range.end - range.start) * 0.4);
+        const seg = timeline.segs.find((s) => mid >= s.start && mid < s.start + s.frames);
+        if (seg) part.thumb = `/thumb/${seg.id}/${seg.ver}/${mid - seg.start}.jpg`;
+      }
+      if (clip) { part.clip = true; if (clip.said !== wording(n)) part.stale = true; }
+      if (parents.some((p) => S.clips[p.id])) part.inside = true;
+      if (job) Object.assign(part, { job: job.state, progress: job.progress });
+      if (S.errors[n.id]) part.error = S.errors[n.id].split('\n').at(-1);
+      if (S.notes[n.id]) part.note = S.notes[n.id];
+      parts.push(part);
+    });
+    return {
+      title: S.tree.text, spec: path.basename(spec), fps: S.fps, size: S.size, preview: S.preview, timeline, parts,
+      prompts: S.prompts.map((p) => ({ ...p, still: p.frame ? `/still/${p.id}.png` : null })),
+      specEdits: unread(), specSent: S.specSent, agent: agentState(), final: S.final,
+    };
+  }
+
+  // ---------------------------------------------------------------- agent commands
+
+  const cli = {
+    ping: () => spec,
+    status() {
+      const v = view();
+      const rows = v.parts.map((p) => {
+        const state = p.job ? `${p.job} ${pct(p.progress)}` : p.error ? `FAILED: ${p.error}` : p.stale ? 'OUT OF DATE (spec changed since it was rendered)'
+          : p.clip ? 'built' : p.inside ? 'inside the clip above' : p.start !== undefined ? '' : '-';
+        const time = p.start === undefined ? '' : `  ${seconds(p.start)}-${seconds(p.end)}s`;
+        return `${'  '.repeat(p.depth)}${p.id}  "${p.text.length > 80 ? `${p.text.slice(0, 80)}...` : p.text}"  ${state}${time}${p.note ? `  [${p.note}]` : ''}`;
+      });
+      const size = dims(S.preview);
+      const out = [`${spec}`, `${S.size.join('x')} at ${S.fps} fps, preview ${size.width}x${size.height}, ${v.timeline.total} frames (${seconds(v.timeline.total)}s)${S.audio ? `, soundtrack ${S.audio}` : ''}`, '', ...rows];
+      const open = S.prompts.filter((p) => p.state === 'seen');
+      if (open.length) out.push('', 'Prompts you have picked up but not closed:', '', open.map(describe).join('\n\n'));
+      const sent = S.prompts.filter((p) => p.state === 'sent').length;
+      if (sent) out.push('', `${sent} more sent. Run wait to get them.`);
+      if (v.specEdits.length) out.push('', 'Spec changed since your last sync:', showDiff(v.specEdits));
+      return out.join('\n');
+    },
+    building({ args: [id, ...what] }) {
+      need(id);
+      if (what.length) S.notes[id] = what.join(' '); else delete S.notes[id];
+      changed();
+      return 'ok';
+    },
+    async render({ args: [id], command, marks, cwd }) {
+      if (id === 'all') {
+        const ids = segments().map((s) => s.id);
+        if (!ids.length) throw new Problem('Nothing has been rendered yet.');
+        const results = await Promise.allSettled(ids.map((x) => render(x, keep(x))));
+        const text = results.map((r) => r.value ?? r.reason.message).join('\n\n');
+        if (results.some((r) => r.reason)) throw new Problem(text);
+        return text;
+      }
+      need(id);
+      if (!command?.length) {
+        if (!S.clips[id]) throw new Problem(`"${id}" has no kept command yet. Give one after --`);
+        return render(id, { ...keep(id), ...(marks.length ? { marks: marksFor(id, marks) } : {}) });
+      }
+      const kept = command.length === 1 && /\s/.test(command[0]) ? command[0] : command;
+      if (!JSON.stringify(kept).includes('{out}')) throw new Problem('The command must write its video to {out}. In PowerShell, quote it: "{out}"');
+      return render(id, { command: kept, cwd, marks: marksFor(id, marks) });
+    },
+    use({ args: [id, file], marks, cwd }) {
+      if (!file) throw new Problem('use <id> <file>');
+      const full = path.resolve(cwd, file);
+      if (!fs.existsSync(full)) throw new Problem(`No file at ${full}`);
+      return render(id, { file: full, marks: marksFor(id, marks) });
+    },
+    async drop({ args: [id] }) {
+      need(id);
+      jobs.get(id)?.abort.abort();
+      delete S.clips[id];
+      delete S.errors[id];
+      await assemble();
+      return `${id} has no clip now.`;
+    },
+    async audio({ args: [file], cwd }) {
+      if (!file) throw new Problem('audio <file>, or audio none');
+      const full = file === 'none' ? null : path.resolve(cwd, file);
+      if (full && !fs.existsSync(full)) throw new Problem(`No file at ${full}`);
+      S.audio = full;
+      await assemble();
+      return full ? `Soundtrack: ${full}` : 'No soundtrack.';
+    },
+    sync({ args: [id] }) {
+      const changes = unread();
+      const p = id && S.prompts.find((x) => x.id === id);
+      if (id && !p) throw new Problem(`No prompt called ${id}.`);
+      if (p && changes.length) p.spec = [...(p.spec ?? []), ...changes];
+      S.read = specText;
+      S.specSent = false;
+      changed();
+      return changes.length ? `Read. If any of this is not yours, the human wrote it; build it too:\n${showDiff(changes)}` : 'The spec has not changed since your last sync.';
+    },
+    done({ args: [id, ...words] }) {
+      const p = S.prompts.find((x) => x.id === id);
+      if (!p) throw new Problem(`No prompt called ${id}.`);
+      Object.assign(p, { state: 'done', reply: words.join(' '), doneAt: Date.now() });
+      changed();
+      const left = S.prompts.filter((x) => x.state === 'seen').length;
+      return left ? `Closed. ${left} still open.` : 'Closed. None left open.';
+    },
+    final: ({ args: [height, id] }) => final(Number(height), id),
+  };
+  const keep = (id) => { const { command, file, cwd, marks } = S.clips[id]; return { command, file, cwd, marks }; };
+
+  // ---------------------------------------------------------------- http
+
+  const thumbs = new Map();
+  function thumb(id, ver, frame) {
+    const out = at('thumbs', `${id}.${ver}.${frame}.jpg`);
+    if (!thumbs.has(out)) thumbs.set(out, fs.existsSync(out) ? Promise.resolve() : still(`${clipBase({ id, ver })}.mp4`, frame, S.fps, out, { width: 192 }));
+    return thumbs.get(out).then(() => out, (e) => { thumbs.delete(out); throw e; });
+  }
+
+  function sendFile(req, res, file, cache = 'no-cache') {
+    let stat;
+    try { stat = fs.statSync(file); } catch { res.writeHead(404).end(); return; }
+    const head = { 'content-type': TYPES[path.extname(file)] ?? 'application/octet-stream', 'cache-control': cache, 'accept-ranges': 'bytes' };
+    const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? '');
+    let from = 0, to = stat.size - 1;
+    if (range && (range[1] || range[2])) {
+      if (range[1]) { from = Number(range[1]); if (range[2]) to = Math.min(to, Number(range[2])); } else from = Math.max(0, stat.size - Number(range[2]));
+      if (from > to) { res.writeHead(416, { 'content-range': `bytes */${stat.size}` }).end(); return; }
+      head['content-range'] = `bytes ${from}-${to}/${stat.size}`;
+    }
+    res.writeHead(range ? 206 : 200, { ...head, 'content-length': to - from + 1 });
+    if (req.method === 'HEAD' || !stat.size) { res.end(); return; }
+    fs.createReadStream(file, { start: from, end: to }).on('error', () => res.destroy()).pipe(res);
+  }
+
+  const readJson = async (req) => {
+    let text = '';
+    for await (const chunk of req) { text += chunk; if (text.length > 1e6) throw new Problem('Too large.'); }
+    return text ? JSON.parse(text) : {};
+  };
+  const FOREVER = 'public, max-age=31536000, immutable';
+
+  const server = http.createServer(async (req, res) => {
+    const here = [`127.0.0.1:${port}`, `localhost:${port}`];
+    // Other websites must not be able to reach this server through the browser.
+    if (!here.includes(req.headers.host) || (req.headers.origin && !here.some((h) => req.headers.origin === `http://${h}`))) { res.writeHead(403).end(); return; }
+    const url = new URL(req.url, 'http://x');
+    const [, top, ...rest] = url.pathname.split('/').map(decodeURIComponent);
+    const json = (data, code = 200) => res.writeHead(code, { 'content-type': 'application/json' }).end(JSON.stringify(data));
+    try {
+      if (req.method === 'GET' || req.method === 'HEAD') {
+        if (!top) return sendFile(req, res, path.join(UI, 'index.html'));
+        if (top === 'events') {
+          res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+          res.write(`event: state\ndata: ${JSON.stringify(view())}\n\n`);
+          streams.add(res);
+          req.on('close', () => streams.delete(res));
+          return;
+        }
+        if (top === 'preview' && /^\d+\.mp4$/.test(rest[0])) return sendFile(req, res, at(`preview-${rest[0]}`), FOREVER);
+        if (top === 'thumb' && /^[a-z0-9-]+$/.test(rest[0]) && /^\d+$/.test(rest[1]) && /^\d+\.jpg$/.test(rest[2])) return sendFile(req, res, await thumb(rest[0], Number(rest[1]), parseInt(rest[2], 10)), FOREVER);
+        if (top === 'still' && /^p\d+\.png$/.test(rest[0])) return sendFile(req, res, at('stills', rest[0]), FOREVER);
+        if (top === 'renders') return sendFile(req, res, path.join(path.dirname(spec), 'renders', path.basename(rest[0] ?? '')));
+        if (/^[a-z]+\.(js|css|svg)$/.test(top)) return sendFile(req, res, path.join(UI, top));
+        return res.writeHead(404).end();
+      }
+      const body = await readJson(req);
+      if (top === 'cli') {
+        if (body.name !== 'ping') { lastSeen = Date.now(); changed(); }
+        if (body.name === 'wait') {
+          waiter?.reply('Another wait took over from this one.');
+          const mine = { reply: (text) => json({ text, code: 0 }) };
+          waiter = mine;
+          res.on('close', () => { if (waiter === mine) { waiter = null; changed(); } });
+          deliver();
+          return;
+        }
+        if (!Object.hasOwn(cli, body.name)) throw new Problem(`Unknown command "${body.name}". Run help.`);
+        const text = await cli[body.name]({ args: [], marks: [], cwd: process.cwd(), ...body });
+        lastSeen = Date.now();
+        return json({ text, code: 0 });
+      }
+      if (top === 'prompts' && req.method === 'POST') return json(await addPrompt(body));
+      if (top === 'prompts') {
+        const p = S.prompts.find((x) => x.id === rest[0]);
+        if (!p) throw new Problem('That prompt is gone.');
+        if (req.method === 'DELETE') S.prompts.splice(S.prompts.indexOf(p), 1);
+        else if (p.state !== 'draft') throw new Problem('That prompt has already been sent.');
+        else if (String(body.text ?? '').trim()) p.text = String(body.text).trim();
+        changed();
+        return json({});
+      }
+      if (top === 'send') { sendPrompts(body.ids, body.spec); return json({}); }
+      if (top === 'final') { final(Number(body.height), body.id).catch(() => {}); return json({}); }
+      if (top === 'cancel') { finalAbort?.abort(); return json({}); }
+      res.writeHead(404).end();
+    } catch (e) {
+      if (!(e instanceof Problem)) console.error(e);
+      if (res.headersSent) return res.end();
+      json(top === 'cli' ? { text: e.message, code: 1 } : { error: e.message }, top === 'cli' ? 200 : 400);
+    }
+  });
+
+  port = Number(port);
+  for (;;) {
+    const ok = await new Promise((resolve, reject) => {
+      server.once('error', (e) => (e.code === 'EADDRINUSE' ? resolve(false) : reject(e)));
+      server.listen(port, '127.0.0.1', () => resolve(true));
+    });
+    if (ok) break;
+    port++;
+  }
+
+  readSpec();
+  save();
+  if (S.timeline.segs.length && !fs.existsSync(at(`preview-${S.timeline.version}.mp4`))) assemble().catch(report);
+  fs.watchFile(spec, { interval: 300 }, readSpec);
+  let shown = agentState();
+  setInterval(() => { const now = agentState(); if (now !== shown) { shown = now; push('state', view()); } }, 5000).unref();
+
+  fs.writeFileSync(at('server.json'), JSON.stringify({ port, pid: process.pid }));
+  const link = `http://127.0.0.1:${port}`;
+  console.log(`videospec is running at ${link}\nSpec: ${spec}`);
+  if (browser) {
+    const [cmd, args] = process.platform === 'win32' ? ['cmd', ['/c', 'start', '""', link]] : process.platform === 'darwin' ? ['open', [link]] : ['xdg-open', [link]];
+    spawn(cmd, args, { stdio: 'ignore', detached: true, windowsHide: true, windowsVerbatimArguments: true }).on('error', () => {}).unref();
+  }
+}

@@ -1,0 +1,96 @@
+#!/usr/bin/env node
+// The agent's side. `open` runs the server; every other command is a message to it.
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { serve, dataDir } from './server.mjs';
+
+const HELP = `videospec: build a video from a markdown spec
+
+  open <spec.md>                  start the review UI and keep it running (run this in the background)
+       [--size 1920x1080] [--fps 24] [--preview 480] [--jobs 4] [--port 4747] [--no-browser]
+  status                          the tree with ids, what is built, what is out of date, open prompts
+  building <id> ["what"]          show in the UI that you are working on a part
+  render <id> [--mark child=sec]... -- <command with {out} {width} {height} {fps} {quality}>
+                                  run the command, add the clip to the video, keep the command for later
+  render <id> | render all        run the kept command again
+  use <id> <file>                 use an existing video file as the clip
+  drop <id>                       remove a part's clip
+  audio <file> | audio none       one soundtrack under the whole video
+  wait                            block until the human sends something, then print it
+  sync [prompt]                   mark the spec as read; with a prompt id, record your spec edit on it
+  done <prompt> "what changed"    close a prompt
+  final <height> [id]             full quality render, same as the button in the UI
+
+  -s <spec.md>                    which spec, if it cannot be found from the current folder`;
+
+const argv = process.argv.slice(2);
+const split = argv.indexOf('--');
+const command = split < 0 ? null : argv.slice(split + 1);
+const flags = { mark: [] };
+const args = [];
+const own = split < 0 ? argv : argv.slice(0, split);
+for (let i = 0; i < own.length; i++) {
+  const a = own[i];
+  if (a === '-s' || a === '--spec') flags.spec = own[++i];
+  else if (a === '--mark') flags.mark.push(own[++i]);
+  else if (a === '--no-browser') flags.browser = false;
+  else if (a === '-h' || a === '--help') flags.help = true;
+  else if (/^--(size|fps|preview|jobs|port)$/.test(a)) flags[a.slice(2)] = own[++i];
+  else args.push(a);
+}
+const name = args.shift();
+
+const fail = (message) => { console.error(message); process.exit(1); };
+const portOf = (spec) => { try { return JSON.parse(fs.readFileSync(path.join(dataDir(spec), 'server.json'), 'utf8')).port; } catch { return null; } };
+
+function send(port, body) {
+  return new Promise((resolve, reject) => {
+    // Plain http, not fetch: `wait` and long renders outlive fetch's timeouts.
+    const req = http.request({ host: '127.0.0.1', port, path: '/cli', method: 'POST', headers: { 'content-type': 'application/json' } }, (res) => {
+      let text = '';
+      res.on('data', (d) => (text += d));
+      res.on('end', () => { try { resolve(JSON.parse(text)); } catch { reject(new Error('cut off')); } });
+      res.on('error', reject);
+    });
+    req.on('error', reject);
+    req.end(JSON.stringify(body));
+  });
+}
+
+/** The nearest folder, going up, that holds a spec with a server. */
+async function findPort() {
+  if (flags.spec) return portOf(path.resolve(flags.spec));
+  for (let dir = process.cwd(); ; dir = path.dirname(dir)) {
+    const base = path.join(dir, '.videospec');
+    const live = [];
+    for (const entry of fs.existsSync(base) ? fs.readdirSync(base) : []) {
+      const port = portOf(path.join(dir, `${entry}.md`));
+      if (port && (await send(port, { name: 'ping' }).catch(() => null))) live.push(port);
+    }
+    if (live.length > 1) fail('More than one spec is open here. Say which with -s <spec.md>.');
+    if (live.length) return live[0];
+    if (dir === path.dirname(dir)) return null;
+  }
+}
+
+if (!name || name === 'help' || flags.help) {
+  console.log(HELP);
+} else if (name === 'open') {
+  const spec = path.resolve(args[0] ?? flags.spec ?? 'spec.md');
+  if (!fs.existsSync(spec)) fail(`No spec at ${spec}`);
+  const running = portOf(spec);
+  const pong = running && (await send(running, { name: 'ping' }).catch(() => null));
+  if (pong?.text === spec) console.log(`Already open: http://127.0.0.1:${running}`);
+  else await serve({ spec, ...flags }).catch((e) => fail(e.message));
+} else {
+  const port = await findPort();
+  if (!port) fail('No open spec found from this folder. Start one with: open <spec.md>, or say which with -s <spec.md>.');
+  try {
+    const { text, code } = await send(port, { name, args, command, marks: flags.mark, cwd: process.cwd() });
+    (code ? console.error : console.log)(text);
+    process.exitCode = code;
+  } catch {
+    fail('The videospec server is not running. Start it again with: open <spec.md>');
+  }
+}
