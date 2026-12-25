@@ -44,7 +44,7 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
   if (flags.jobs) S.jobs = Number(flags.jobs);
   if (S.size.length !== 2 || !S.size.every((n) => n > 0)) throw new Error('--size looks like 1920x1080');
   if (!Number.isInteger(S.fps) || S.fps < 1) throw new Error('--fps is a whole number, like 24');
-  if (S.final?.state === 'rendering') S.final = null;
+  for (const what of ['final', 'frame']) if (S[what]?.state === 'rendering') S[what] = null;
   S.notes = {};
   for (const clip of Object.values(S.clips)) clip.short ??= S.preview;
   if (S.audio) S.sounds.video ??= { files: [{ file: S.audio, seconds: 1e6 }], take: 0 }; // from before sounds could go on any part
@@ -278,8 +278,9 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
 
   const slots = { busy: 0, queue: [] };
   const fillSlots = () => { while (slots.busy < S.jobs && slots.queue.length) { slots.busy++; slots.queue.shift()(); } };
-  async function slot(fn, first = false) {
-    await new Promise((go) => { slots.queue[first ? 'unshift' : 'push'](go); fillSlots(); });
+  /** Render when there is room. What the human is waiting for starts at once, and takes up room so that less starts beside it. */
+  async function slot(fn, now = false) {
+    if (now) slots.busy++; else await new Promise((go) => { slots.queue.push(go); fillSlots(); });
     try { return await fn(); } finally { slots.busy--; fillSlots(); }
   }
 
@@ -380,16 +381,19 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     changed();
   }
 
-  let finalAbort = null;
-  /** One exact frame at full quality. Quick when the command can make a frame alone; otherwise its whole part is rendered and the frame taken out. */
+  const stops = { final: null, frame: null }; // the full quality video and the full quality frame each go their own way
+  /**
+   * One exact frame at full quality, whatever else is rendering. Quick when the command can make a frame alone; otherwise
+   * its whole part is rendered and the frame taken out. One at a time: the last one asked for.
+   */
   function finalFrame(height, { clip: id, local }) {
-    if (S.final?.state === 'rendering') throw new Problem('A full quality render is already running.');
     if (!(height >= 144 && height <= 4320)) throw new Problem('Give a height between 144 and 4320, like 1080.');
     const seg = S.timeline.segs.find((s) => s.id === id), clip = S.clips[id];
     if (!seg || !clip || !(Number.isInteger(local) && local >= 0 && local < seg.frames)) throw new Problem('That frame is not in the video any more.');
-    const abort = (finalAbort = new AbortController()), signal = abort.signal, n = seg.start + local;
+    stops.frame?.abort();
+    const { signal } = (stops.frame = new AbortController()), n = seg.start + local;
     const file = `${path.basename(spec, path.extname(spec))}-frame-${n}-${height}p.png`;
-    const job = (S.final = { state: 'rendering', progress: null, height, title: `Frame ${n}`, file, size: dims(height), frame: n, ...(clip.file || oneFrame(clip) ? {} : { whole: seg.frames }) });
+    const job = (S.frame = { state: 'rendering', progress: null, height, title: `Frame ${n}`, file, size: dims(height), frame: n, version: S.timeline.version, ...(clip.file || oneFrame(clip) ? {} : { whole: seg.frames }) });
     changed();
     let last = 0;
     return (async () => {
@@ -398,13 +402,13 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
         const alone = oneFrame(clip), size = dims(height), out = path.join(path.dirname(spec), 'renders', file);
         fs.mkdirSync(path.dirname(out), { recursive: true });
         await slot(async () => {
-          made = await produce(clip, id, { size, quality: 'final', tag: `frame-${++S.n}`, signal, frame: alone ? local : 'all', onProgress: (p) => { job.progress = p * 0.95; if (Date.now() - last > 200) { last = Date.now(); push('final', job); } } });
+          made = await produce(clip, id, { size, quality: 'final', tag: `frame-${++S.n}`, signal, frame: alone ? local : 'all', onProgress: (p) => { job.progress = p * 0.95; if (S.frame === job && Date.now() - last > 200) { last = Date.now(); push('frame', job); } } });
           await picture(made, alone ? 0 : local, out, { ...size, signal });
-        }, true); // someone is waiting for it
+        }, true);
         Object.assign(job, { state: 'done', progress: 1, path: out, stamp: Date.now() });
         return `Rendered ${out}`;
       } catch (e) {
-        if (signal.aborted) { S.final = null; return 'Full quality render cancelled.'; }
+        if (signal.aborted) { if (S.frame === job) S.frame = null; return 'Full quality render cancelled.'; }
         Object.assign(job, { state: 'failed', error: e.message });
         throw new Problem(`Full quality render failed. ${e.message}`);
       } finally {
@@ -444,7 +448,7 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     const { ext, name } = FORMATS[format], outDir = path.join(path.dirname(spec), 'renders');
     const file = [path.basename(spec, path.extname(spec)), span ? `${seconds(from)}s-to-${seconds(to)}s` : id !== 'video' && id, `${height}p`, fps !== S.fps && `${fps}fps`, format === 'h265' && 'h265',
       under !== undefined ? `under-${under}mb` : quality !== 'best' && format !== 'png' && quality, !sound && format !== 'gif' && 'silent', !ext && 'frames'].filter(Boolean).join('-') + (ext ? `.${ext}` : '');
-    const abort = (finalAbort = new AbortController());
+    const abort = (stops.final = new AbortController());
     const signal = abort.signal;
     const size = { ...dims(height), fps };
     const job = (S.final = { state: 'rendering', progress: null, height, title: span ? `${clock(from)} to ${clock(to)}` : node.text, file, size, format, from, version: S.timeline.version });
@@ -502,9 +506,9 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     })();
   }
 
-  /** Show the last render in the computer's own file window. */
-  function reveal() {
-    const file = S.final?.path;
+  /** Show the last video or frame in the computer's own file window. */
+  function reveal(what) {
+    const file = S[what]?.path;
     if (!file || !fs.existsSync(file)) throw new Problem('The file is not in the renders folder any more.');
     const [cmd, args] = process.platform === 'win32' ? ['explorer.exe', [`/select,"${file}"`]] : process.platform === 'darwin' ? ['open', ['-R', file]] : ['xdg-open', [path.dirname(file)]];
     spawn(cmd, args, { stdio: 'ignore', detached: true, windowsVerbatimArguments: true }).on('error', () => {}).unref();
@@ -631,7 +635,7 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     return {
       title: S.tree.text, spec: path.basename(spec), fps: S.fps, size: S.size, preview: S.preview, full: S.full ?? Math.min(...S.size), jobs: S.jobs, timeline, parts,
       prompts: S.prompts.map((p) => ({ ...p, note: waiter ? S.notes[p.id] : undefined, still: p.frame || p.range ? `/still/${p.id}.png` : null })),
-      specSent: S.specSent, listening: !!waiter, final: S.final, formats: able,
+      specSent: S.specSent, listening: !!waiter, final: S.final, frame: S.frame, formats: able,
     };
   }
 
@@ -868,8 +872,9 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
       if (top === 'final') { final(body).catch(() => {}); return json({}); }
       if (top === 'frame') { finalFrame(Number(body.height), body).catch(() => {}); return json({}); }
       if (top === 'settings') { settings(body); return json({}); }
-      if (top === 'reveal') { reveal(); return json({}); }
-      if (top === 'cancel') { finalAbort?.abort(); return json({}); }
+      const what = body.what === 'frame' ? 'frame' : 'final';
+      if (top === 'reveal') { reveal(what); return json({}); }
+      if (top === 'cancel') { stops[what]?.abort(); return json({}); }
       res.writeHead(404).end();
     } catch (e) {
       if (!(e instanceof Problem)) console.error(e);

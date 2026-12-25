@@ -30,7 +30,7 @@ For each part:
 
 - `videospec building <id> "what you are doing"` so the human sees it in the UI.
 - Write whatever makes the part, next to the spec.
-- `videospec render <id> -- <command>`. The command must write a video to `{out}` and respect `{width}` `{height}` `{fps}`. `{quality}` is `preview` or `final`. Make it able to do one frame alone and pass it `{frame}`: that is `all`, or a frame number counted from 0, and then `{out}` is a `.png`. Without it, the human waits for the whole part to see one frame at full quality. Quote the placeholders in PowerShell.
+- `videospec render <id> -- <command>`. The command must write a video to `{out}` and respect `{width}` `{height}` `{fps}`. `{quality}` is `preview` or `final`. Make it able to do one frame alone and pass it `{frame}`: that is `all`, or a frame number counted from 0, and then `{out}` is a `.png`. Without it, the human waits for the whole part to see one frame at full quality. They can ask for a frame at any time and are watching for it, so if your command has a queue of its own, such as for the GPU, a single frame at `final` goes first. Quote the placeholders in PowerShell.
 - **Look at the contact sheet it prints.** Fix what is wrong before moving on. The human should be critiquing taste, not catching mistakes.
 
 The command is kept. The full quality render runs the same command again at the size and frame rate the human picks, without you. So:

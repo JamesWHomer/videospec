@@ -980,49 +980,60 @@ $('render-dialog').onclose = () => {
 };
 
 let asked = false, askedAfter; // this page is waiting to show a render, and which one was there before
+let asking = null; // the frame this page just asked for, until the server has it
+let shown = 'final'; // which one is open: the video ('final') or the one frame ('frame')
 const percent = (f) => (f.progress ? `, ${Math.round(f.progress * 100)}%` : '');
 const busyTyping = () => (document.activeElement === $('words') && writing()) || $('spec').contains(document.activeElement) || !!document.querySelector('dialog[open]');
 function drawFinal() {
-  const f = V.final, view = $('render-view');
-  $('open-render').disabled = $('render-frame').disabled = f?.state === 'rendering' || !V.timeline.total;
-  if (asked && f && f.state !== 'rendering' && f.stamp !== askedAfter) {
+  const { final } = V, view = $('render-view');
+  $('open-render').disabled = final?.state === 'rendering' || !V.timeline.total;
+  $('render-frame').disabled = !V.timeline.total;
+  if (asked && final && final.state !== 'rendering' && final.stamp !== askedAfter) {
     asked = false;
-    if (f.state === 'done' && !busyTyping()) showRender();
+    if (final.state === 'done' && !busyTyping()) showRender('final');
   }
-  const shows = !f || (view.open && f.state === 'rendering') ? '' : `${f.state} ${f.stamp ?? ''} ${f.title} ${f.height}`, name = f && `${f.title}, ${f.height}p`;
-  if ($('final').shows !== shows) { // not for every step, or it would swallow the click on Cancel
-    $('final').shows = shows;
-    const cancel = el('button', { className: 'bare icon', title: 'Cancel render', ariaLabel: 'Cancel render', onclick: () => post('/cancel') });
-    cancel.innerHTML = CROSS;
-    $('final').replaceChildren(...(!shows ? [] : f.state === 'rendering' ? [newGauge(), cancel]
-      : [el('button', { className: f.state === 'failed' ? 'bad' : '', textContent: f.state === 'failed' ? 'Render failed' : 'View render', title: f.error ?? name, onclick: showRender })]));
+  for (const place of $('final').children) {
+    const what = place.dataset.of, f = V[what], going = f?.state === 'rendering', [word, short] = what === 'frame' ? ['Frame', f?.title] : ['Render', 'Render'];
+    const shows = !f || (going && view.open && shown === what) ? '' : `${f.state} ${f.stamp ?? ''} ${f.title} ${f.height}`, name = f && `${f.title}, ${f.height}p`;
+    if (place.shows !== shows) { // not for every step, or it would swallow the click on Cancel
+      place.shows = shows;
+      const cancel = el('button', { className: 'bare icon', title: `Cancel ${word.toLowerCase()}`, ariaLabel: `Cancel ${word.toLowerCase()}`, onclick: () => post('/cancel', { what }) });
+      cancel.innerHTML = CROSS;
+      place.replaceChildren(...(!shows ? [] : going ? [short, newGauge(), cancel]
+        : [el('button', { className: f.state === 'failed' ? 'bad' : '', textContent: f.state === 'failed' ? `${word} failed` : `View ${word.toLowerCase()}`, title: f.error ?? name, onclick: () => showRender(what) })]));
+    }
+    if (shows && going) { gauge(place.children[0], f.progress); place.title = `Rendering ${name}${percent(f)}`; } else place.title = '';
   }
-  if (shows && f.state === 'rendering') { gauge($('final').firstChild, f.progress); $('final').firstChild.title = `Rendering ${name}${percent(f)}`; }
   if (view.open) drawRender();
 }
 $('render-frame').onclick = async () => {
   if (!T.total) return;
   pause();
   const size = V.size[0] > V.size[1] ? { width: Math.round((V.full * V.size[0]) / V.size[1]), height: V.full } : { width: V.full, height: Math.round((V.full * V.size[1]) / V.size[0]) };
-  V.final = { state: 'rendering', progress: null, title: `Frame ${frame}`, frame, height: V.full, size };
-  showRender();
-  if (!(await post('/frame', { height: V.full, ...inClip(frame) }))) { V.final = null; $('render-view').close(); }
+  const was = V.frame;
+  if (was?.state === 'rendering' && was.frame === frame && was.height === V.full && was.version === T.version) return showRender('frame'); // on its way already
+  V.frame = asking = { state: 'rendering', progress: null, title: `Frame ${frame}`, frame, height: V.full, size, version: T.version };
+  showRender('frame');
+  const mine = asking, ok = await post('/frame', { height: V.full, ...inClip(frame) });
+  if (asking === mine) asking = null;
+  if (!ok) { V.frame = was; $('render-view').close(); }
 };
 
 /** Files a browser has no way to show. */
 const UNSEEN = { mov: 'ProRes does not play in a browser', png: 'Saved as a folder of images' };
 const weight = (bytes) => (bytes < 1e6 ? `${Math.max(1, Math.round(bytes / 1e3))} KB` : bytes < 1e9 ? `${(bytes / 1e6).toFixed(1)} MB` : `${(bytes / 1e9).toFixed(2)} GB`);
 /** Renders open over the page, so it is plain that this is the finished picture and not the preview. */
-function showRender() {
+function showRender(what) {
   pause();
+  shown = what;
   const before = $('render-before');
   [before.width, before.height] = [video.videoWidth || 16, video.videoHeight || 9];
-  if (V.final.state === 'rendering' || UNSEEN[V.final.format]) before.getContext('2d').drawImage(video, 0, 0);
+  if (V[shown].state === 'rendering' || UNSEEN[V[shown].format]) before.getContext('2d').drawImage(video, 0, 0);
   if (!$('render-view').open) $('render-view').showModal();
   drawRender();
 }
 function drawRender() {
-  const f = V.final, view = $('render-view');
+  const f = V[shown], view = $('render-view');
   if (!f) return view.close(); // cancelled
   const still = f.frame !== undefined, done = f.state === 'done', unseen = done && UNSEEN[f.format], image = $('render-image'), film = $('render-video');
   view.style.setProperty('--of', f.size ? f.size.width / f.size.height : V.size[0] / V.size[1]);
@@ -1053,11 +1064,11 @@ function drawRender() {
   if (on === film) { film.muted = muted; film.focus(); film.play().catch(() => {}); }
 }
 $('render-close').onclick = () => $('render-view').close();
-$('render-cancel').onclick = () => post('/cancel');
-$('render-reveal').onclick = () => post('/reveal');
+$('render-cancel').onclick = () => post('/cancel', { what: shown });
+$('render-reveal').onclick = () => post('/reveal', { what: shown });
 $('render-view').addEventListener('click', (e) => { if (e.target === $('render-view')) $('render-view').close(); }); // outside it
 $('render-view').onclose = () => {
-  const film = $('render-video'), f = V.final, at = film.currentTime;
+  const film = $('render-video'), f = V[shown], at = film.currentTime;
   film.pause();
   if (film.getAttribute('src') && at > 0 && f?.version === T.version) goto(f.from + Math.min(Math.floor(at * V.fps), Math.round(film.duration * V.fps) - 1)); // carry on from what you just saw
   for (const n of [film, $('render-image')]) { n.removeAttribute('src'); n.hidden = true; }
@@ -1152,7 +1163,7 @@ function draw() {
 }
 setOpen(open);
 const live = new EventSource('/events');
-live.addEventListener('state', (e) => { V = JSON.parse(e.data); draw(); });
+live.addEventListener('state', (e) => { V = JSON.parse(e.data); if (asking) V.frame = asking; draw(); });
 live.addEventListener('spec', (e) => { const next = JSON.parse(e.data); if (sending) { later = next; if (next.text === spec.text) spec.read = next.read; } else arrive(next); });
 live.addEventListener('progress', (e) => {
   const { id, progress } = JSON.parse(e.data);
@@ -1163,5 +1174,5 @@ live.addEventListener('progress', (e) => {
   for (const t of tiles.values()) if (t.of === id) gauge(t.firstChild, progress);
   paintNotes();
 });
-live.addEventListener('final', (e) => { if (V) { V.final = JSON.parse(e.data); drawFinal(); } });
+for (const what of ['final', 'frame']) live.addEventListener(what, (e) => { if (V && !(what === 'frame' && asking)) { V[what] = JSON.parse(e.data); drawFinal(); } });
 live.onerror = () => drawAgent('lost', 'Offline', 'The videospec server is not running');

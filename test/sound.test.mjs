@@ -192,11 +192,11 @@ test('a page can make its own sound, on the frame it happens', async (t) => {
   await settle();
   const { port } = info();
   await fetch(`http://127.0.0.1:${port}/frame`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ height: 360, clip: 'makes-tea', local: 20 }) });
-  let final;
-  for (let i = 0; i < 100 && !(final && final.state !== 'rendering'); i++) { await settle(100); final = JSON.parse(fs.readFileSync(path.join(data, 'state.json'), 'utf8')).final; }
-  assert.equal(final.state, 'done', final.error);
-  assert.equal(final.whole, undefined);
-  assert.ok(ff('-i', final.path, '-vf', 'scale=1:1', '-pix_fmt', 'gray', '-f', 'rawvideo', '-')[0] > 200);
+  let frame;
+  for (let i = 0; i < 100 && !(frame && frame.state !== 'rendering'); i++) { await settle(100); frame = JSON.parse(fs.readFileSync(path.join(data, 'state.json'), 'utf8')).frame; }
+  assert.equal(frame.state, 'done', frame.error);
+  assert.equal(frame.whole, undefined);
+  assert.ok(ff('-i', frame.path, '-vf', 'scale=1:1', '-pix_fmt', 'gray', '-f', 'rawvideo', '-')[0] > 200);
 });
 
 test('a new section stays off the timeline until the agent says what it is', async () => {

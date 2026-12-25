@@ -69,8 +69,10 @@ h1 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #agent[data-state="lost"] { color: var(--broken); }
 #agent[data-state="lost"]::before { background: var(--broken); }
 #final { margin-left: auto; display: flex; align-items: center; gap: 8px; color: var(--quiet); min-width: 0; }
+#final span { display: flex; align-items: center; gap: 8px; min-width: 0; white-space: nowrap; }
+#final span:empty { display: none; }
 #final .bad { color: var(--broken); }
-#final .gauge { width: 110px; height: 6px; border-radius: 3px; background: var(--raised-more); }
+#final .gauge { flex: 0 1 90px; width: 90px; min-width: 24px; height: 6px; border-radius: 3px; background: var(--raised-more); }
 #open-spec { display: flex; align-items: center; gap: 6px; }
 #open-spec .fill { fill: none; stroke: none; }
 #open-spec[aria-expanded="true"] .fill { fill: currentColor; }
