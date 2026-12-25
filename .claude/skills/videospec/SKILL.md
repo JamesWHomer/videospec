@@ -62,7 +62,7 @@ Simple sounds can be code. For the rest use a generator. They change fast, so lo
 
 ## Tools
 
-Use whatever suits the spec: Blender, three.js, raw shaders, SVG, Manim, ffmpeg, a video model. Check what is installed before choosing. If something that is not installed would make the video clearly better, say what, why and how big it is, and ask once before installing it. Build what does not depend on the answer meanwhile.
+Use whatever you decide fits the spec best. You are not limited to what is installed: with the human's permission you can install any software. Say what it is, why it fits best and how big it is, and wait for their yes before installing. Build what does not depend on the answer meanwhile.
 
 `capture.mjs`, beside this file, turns any web page into frame-exact video using the Chrome or Edge already installed. The page sets `window.duration` (seconds) and `window.renderAt = (t) => canvas`. For sound on the same clock, it can also set `window.renderSound = (audio) => {}` and build it on that `OfflineAudioContext`, from oscillators or from samples it fetches and decodes. Any extra flag reaches the page in its URL query, so one page can hold every part:
 
