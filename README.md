@@ -66,6 +66,7 @@ It shows only what is known. The timeline appears once the agent has worked out 
 - **Spec**: the markdown file itself, on the right. Write in it, or write a prompt and let the agent do it. What you type is saved as you go and shows as a diff until you send it, and the agent gets only that diff. The pencil on a line starts a prompt about it. Your prompts sit under the lines they are about. Each one's picture shows where it is: a clock while it waits for an agent, an empty bar once it is picked up, then the bar for the work on it. When it is done, it says what the agent did. Editing the file in any other editor works too.
 - **Render**: full quality, for the whole video, one part or a time range. Pick the kind of file (MP4, H.265, WebM, ProRes, GIF or PNG images), the size, the frame rate, and how good it looks or a file size to stay under. It opens in the app when it is done. It repeats the commands the agent used, so it does not need the agent, and a higher frame rate is real new frames.
 - **Render frame**: the same for the frame you are on. It starts at once, even while other things render, and is quick when the part's command can make a single frame. If not, the whole part has to render, and the app says so.
+- **Queue**: what is rendering, how far it is, and what waits for its turn. *Pause all* freezes it where it is, and *Resume* goes on from the same place. A single frame you ask for while paused is still made. The agent is told too, so it can hold back what it renders outside the app.
 - **Settings**: preview quality, full quality, and how many parts render at once.
 
 | Key | |
@@ -92,6 +93,7 @@ If a prompt clearly adds to the spec or contradicts it, the agent makes the smal
 | `spec.mjs` | markdown to tree, stable ids |
 | `media.mjs` | ffmpeg |
 | `capture.mjs` | any web page to exact video frames |
+| `freeze.mjs`, `.ps1`, `.sh` | pausing a render and everything it started |
 | `ui/` | the app. `lines.js` in it compares and merges text, for the server too |
 
 Working files go in `.videospec/` next to the spec, and finished videos and frames in `renders/`. Run the tests with `node --test`.

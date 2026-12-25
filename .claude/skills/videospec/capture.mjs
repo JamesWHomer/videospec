@@ -110,9 +110,9 @@ try {
     await call('Page.enable', {}, sessionId);
     await call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false }, sessionId);
     await call('Page.navigate', { url }, sessionId);
-    await run(sessionId, `new Promise((ok, no) => { const end = Date.now() + 60000; (function look() {
+    await run(sessionId, `new Promise((ok, no) => { let looks = 3000; (function look() {
       if (document.readyState === 'complete' && window.renderAt && window.duration) document.fonts.ready.then(() => ok());
-      else if (Date.now() > end) no(new Error('The page never set window.renderAt and window.duration.')); else setTimeout(look, 20); })(); })`);
+      else if (!looks--) no(new Error('The page never set window.renderAt and window.duration.')); else setTimeout(look, 20); })(); })`);
     return sessionId;
   };
 

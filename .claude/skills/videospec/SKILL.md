@@ -44,6 +44,8 @@ Pick the level to render at yourself. One clip covers its part and everything in
 
 A clip goes out of date when its words change, or the direction above it does. Render again what the change really affects, and `videospec ok <id>...` what is still right as it is.
 
+The human can pause all rendering. If a render seems stuck, look at `status` before you stop it.
+
 Do not stop after one part to ask if it is good. Build the whole spec, then keep `wait` running.
 
 ## Sound

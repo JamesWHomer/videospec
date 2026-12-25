@@ -8,14 +8,15 @@ import os from 'node:os';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
+import { setMaxListeners } from 'node:events';
 import { parse, adopt, walk, wording } from './spec.mjs';
 import { diff, merge, showDiff } from './ui/lines.js';
-import { run, ingest, join, listen, still, picture, sheet, encode, formats, checkTools, FORMATS, QUALITIES } from './media.mjs';
+import { run, pause, ingest, join, listen, still, picture, sheet, encode, formats, checkTools, FORMATS, QUALITIES } from './media.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const UI = path.join(HERE, 'ui');
 /** Which version of this tool a server is running, so `open` can replace an older one. */
-export const CODE = createHash('sha1').update(['server.mjs', 'spec.mjs', 'media.mjs', 'ui/lines.js'].map((f) => fs.readFileSync(path.join(HERE, f))).join()).digest('hex').slice(0, 12);
+export const CODE = createHash('sha1').update(['server.mjs', 'spec.mjs', 'media.mjs', 'freeze.mjs', 'ui/lines.js'].map((f) => fs.readFileSync(path.join(HERE, f))).join()).digest('hex').slice(0, 12);
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.mp4': 'video/mp4', '.jpg': 'image/jpeg', '.png': 'image/png', '.gif': 'image/gif', '.webm': 'video/webm', '.mov': 'video/quicktime' };
 
 export const dataDir = (spec) => path.join(path.dirname(spec), '.videospec', path.basename(spec, path.extname(spec)));
@@ -277,12 +278,50 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
   // ---------------------------------------------------------------- rendering
 
   const slots = { busy: 0, queue: [] };
-  const fillSlots = () => { while (slots.busy < S.jobs && slots.queue.length) { slots.busy++; slots.queue.shift()(); } };
+  const fillSlots = () => { while (!paused && slots.busy < S.jobs && slots.queue.length) { slots.busy++; slots.queue.shift().go(); } };
   /** Render when there is room. What the human is waiting for starts at once, and takes up room so that less starts beside it. */
-  async function slot(fn, now = false) {
-    if (now) slots.busy++; else await new Promise((go) => { slots.queue.push(go); fillSlots(); });
+  async function slot(job, signal, fn, now = false) {
+    if (now) slots.busy++;
+    else await new Promise((go, no) => {
+      const place = { job, go };
+      slots.queue.push(place);
+      signal.addEventListener('abort', () => { const i = slots.queue.indexOf(place); if (i >= 0) { slots.queue.splice(i, 1); no(new Error('Cancelled')); } }, { once: true });
+      fillSlots();
+    });
     try { return await fn(); } finally { slots.busy--; fillSlots(); }
   }
+
+  let paused = null; // while the human has paused rendering: the renders that are frozen, and how to let them go on
+  let turning = Promise.resolve();
+  /** Freeze everything that is rendering and start nothing new, or go on from there. One frame the human asks for after that is still made. */
+  function setPaused(on) {
+    turning = turning.catch(() => {}).then(async () => {
+      if (on === !!paused) return;
+      if (on) {
+        const signals = new Set([...[...jobs.values()].map((job) => job.abort.signal), stops.final?.signal, stops.frame?.signal].filter(Boolean));
+        paused = { signals, release: null };
+        try { paused.release = await pause(signals); } catch (e) { paused = null; fillSlots(); throw new Problem(`Could not pause. ${e.message}`); }
+      } else {
+        const { release } = paused;
+        await release();
+        paused = null;
+        fillSlots();
+      }
+      news = news ? null : on ? 'paused' : 'resumed'; // both since it last heard is nothing new
+      changed();
+      setTimeout(deliver, 60);
+    });
+    return turning;
+  }
+  /** What is rendering and then what waits for its turn, in order. */
+  function lineup() {
+    const clips = new Map([...jobs].map(([id, job]) => [job, { of: 'clip', id }])), now = [];
+    if (S.frame?.state === 'rendering') now.push({ of: 'frame' });
+    if (S.final?.state === 'rendering' && !S.final.waiting) now.push({ of: 'final' });
+    for (const [job, item] of clips) if (job.state === 'rendering') now.push(item);
+    return [...now, ...[...new Set(slots.queue.map((q) => q.job))].map((job) => (job === S.final ? job.waiting && { of: 'final' } : clips.get(job))).filter(Boolean)];
+  }
+  const frameNow = () => S.frame && { ...S.frame, held: !!paused?.signals.has(stops.frame?.signal) };
 
   /** Our own page renderer can always make one frame alone, whether or not the command says so. */
   const withFrame = (c) => (Array.isArray(c) && c.some((a) => /(^|[\\/])capture\.mjs$/.test(a)) && !c.includes('--frame') ? [...c, '--frame', '{frame}'] : c);
@@ -317,6 +356,7 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     // Hold it to what the spec asks for now, not when the render ends.
     const job = { state: 'queued', progress: null, abort: new AbortController(), asked: asked ?? asks(parts) };
     claim(id);
+    jobs.delete(id); // to the end of the line
     jobs.set(id, job);
     delete S.errors[id];
     changed();
@@ -324,7 +364,7 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     const base = clipBase({ id, ver });
     const signal = job.abort.signal;
     try {
-      const made = await slot(async () => {
+      const made = await slot(job, signal, async () => {
         job.state = 'rendering';
         changed();
         let last = 0;
@@ -401,8 +441,8 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
       try {
         const alone = oneFrame(clip), size = dims(height), out = path.join(path.dirname(spec), 'renders', file);
         fs.mkdirSync(path.dirname(out), { recursive: true });
-        await slot(async () => {
-          made = await produce(clip, id, { size, quality: 'final', tag: `frame-${++S.n}`, signal, frame: alone ? local : 'all', onProgress: (p) => { job.progress = p * 0.95; if (S.frame === job && Date.now() - last > 200) { last = Date.now(); push('frame', job); } } });
+        await slot(job, signal, async () => {
+          made = await produce(clip, id, { size, quality: 'final', tag: `frame-${++S.n}`, signal, frame: alone ? local : 'all', onProgress: (p) => { job.progress = p * 0.95; if (S.frame === job && Date.now() - last > 200) { last = Date.now(); push('frame', frameNow()); } } });
           await picture(made, alone ? 0 : local, out, { ...size, signal });
         }, true);
         Object.assign(job, { state: 'done', progress: 1, path: out, stamp: Date.now() });
@@ -450,8 +490,9 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
       under !== undefined ? `under-${under}mb` : quality !== 'best' && format !== 'png' && quality, !sound && format !== 'gif' && 'silent', !ext && 'frames'].filter(Boolean).join('-') + (ext ? `.${ext}` : '');
     const abort = (stops.final = new AbortController());
     const signal = abort.signal;
+    setMaxListeners(0, signal); // every part listens for it
     const size = { ...dims(height), fps };
-    const job = (S.final = { state: 'rendering', progress: null, height, title: span ? `${clock(from)} to ${clock(to)}` : node.text, file, size, format, from, version: S.timeline.version });
+    const job = (S.final = { state: 'rendering', waiting: true, progress: null, height, title: span ? `${clock(from)} to ${clock(to)}` : node.text, file, size, format, from, version: S.timeline.version });
     changed();
     const dir = at('tmp', `final-${++S.n}`), out = path.join(outDir, file);
     // An ordinary MP4 is encoded once, part by part. Anything else is made from a joined copy that is close to lossless.
@@ -467,7 +508,8 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
       try {
         fs.mkdirSync(dir, { recursive: true });
         fs.mkdirSync(outDir, { recursive: true });
-        const parts = await Promise.all(segs.map((seg, i) => slot(async () => {
+        const parts = await Promise.all(segs.map((seg, i) => slot(job, signal, async () => {
+          if (job.waiting) { job.waiting = false; changed(); }
           const clip = S.clips[seg.id];
           const made = await produce(clip, seg.id, { size, quality: 'final', tag: `final-${S.n}`, signal, onProgress: (p) => { done[i] = p * 0.95; tell(); } });
           const base = path.join(dir, String(i));
@@ -577,12 +619,14 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     return lines.join('\n');
   }
 
+  let news = null; // whether rendering was 'paused' or 'resumed' since the agent last heard
+  const PAUSED = 'The human paused all rendering. What you asked for is frozen or waits its turn, and goes on by itself when they resume, so leave it. Until then start no renders of your own, and stop any that are running.';
   /** Hand everything sent so far to the waiting agent. */
   function deliver() {
     if (!waiter) return;
     const sent = S.prompts.filter((p) => p.state === 'sent');
-    if (!sent.length && !S.specSent) return;
-    const text = [];
+    if (!sent.length && !S.specSent && !news) return;
+    const work = sent.length || S.specSent, text = news ? [`${news === 'paused' ? PAUSED : 'The human resumed rendering.'}\n`] : [];
     if (sent.length) text.push(`${sent.length} prompt${sent.length > 1 ? 's' : ''} from the human:\n`, sent.map(describe).join('\n\n'));
     if (S.specSent) text.push(`${sent.length ? '\n' : ''}The human edited the spec and wants it built:\n\n${showDiff(unread())}`);
     const { reply } = waiter;
@@ -590,7 +634,8 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     leaving = setTimeout(forget, 120e3).unref(); // it starts another wait first thing, so by then it is not coming back
     for (const p of sent) p.state = 'seen';
     if (S.specSent) caughtUp(S.text);
-    text.push(...toSort(), '\nStart another wait now, then do these. Close each prompt with done.');
+    news = null;
+    text.push(...toSort(), work ? '\nStart another wait now, then do these. Close each prompt with done.' : 'Start another wait now.');
     save(); // on disk first: if anything stops now, status still lists them as open
     reply(text.join('\n'));
     changed();
@@ -635,7 +680,7 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     return {
       title: S.tree.text, spec: path.basename(spec), fps: S.fps, size: S.size, preview: S.preview, full: S.full ?? Math.min(...S.size), jobs: S.jobs, timeline, parts,
       prompts: S.prompts.map((p) => ({ ...p, note: waiter ? S.notes[p.id] : undefined, still: p.frame || p.range ? `/still/${p.id}.png` : null })),
-      specSent: S.specSent, listening: !!waiter, final: S.final, frame: S.frame, formats: able,
+      specSent: S.specSent, listening: !!waiter, final: S.final, frame: frameNow(), queue: lineup(), paused: !!paused, formats: able,
     };
   }
 
@@ -654,7 +699,7 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
         return `${'  '.repeat(p.depth)}${p.id}  "${p.text.length > 80 ? `${p.text.slice(0, 80)}...` : p.text}"  ${state}${time}${sound}${p.note ? `  [${p.note}]` : ''}`;
       });
       const size = dims(S.preview);
-      const out = [`${spec}`, `${S.size.join('x')} at ${S.fps} fps, preview ${size.width}x${size.height}, ${v.timeline.total} frames (${seconds(v.timeline.total)}s)`, '', ...rows];
+      const out = [`${spec}`, `${S.size.join('x')} at ${S.fps} fps, preview ${size.width}x${size.height}, ${v.timeline.total} frames (${seconds(v.timeline.total)}s)`, ...(paused ? [PAUSED] : []), '', ...rows];
       const open = S.prompts.filter((p) => p.state === 'seen');
       if (open.length) out.push('', 'Prompts you have picked up but not closed:', '', open.map(describe).join('\n\n'));
       const sent = S.prompts.filter((p) => p.state === 'sent').length;
@@ -875,6 +920,7 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
       const what = body.what === 'frame' ? 'frame' : 'final';
       if (top === 'reveal') { reveal(what); return json({}); }
       if (top === 'cancel') { stops[what]?.abort(); return json({}); }
+      if (top === 'pause') { await setPaused(body.on === true); return json({}); }
       res.writeHead(404).end();
     } catch (e) {
       if (!(e instanceof Problem)) console.error(e);

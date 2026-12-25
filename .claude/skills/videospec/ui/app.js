@@ -12,9 +12,11 @@ const CHEVRON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4.5L10 
 const icon = (path) => `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="${path}"/></svg>`;
 const CLOCK = icon('M8 2.2a5.8 5.8 0 100 11.6A5.8 5.8 0 008 2.2zM8 5v3.2l2.2 1.4'), AGAIN = icon('M13.2 8a5.2 5.2 0 11-1.6-3.7M13.4 2v3h-3'), WRONG = icon('M8 2.2a5.8 5.8 0 100 11.6A5.8 5.8 0 008 2.2zM8 5v3.4M8 10.9v.1');
 const CROSS = icon('M4 4l8 8M12 4l-8 8'), BIN = icon('M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5');
+const LINES = icon('M2.5 4h11M2.5 8h11M2.5 12h6'), HELD = icon('M5.5 3.5v9M10.5 3.5v9'), GO = icon('M5 3.2l7.5 4.8L5 12.8z');
 const newGauge = () => el('i', { className: 'gauge', hidden: true }, el('i'));
-/** How far something is: 0 to 1, null when it is going on but does not say how far, undefined when there is nothing. */
-function gauge(node, at) {
+/** How far something is: 0 to 1, null when it is going on but does not say how far, undefined when there is nothing. It is `still` while paused. */
+function gauge(node, at, still = false) {
+  node.classList.toggle('still', still);
   set(node, 'hidden', at === undefined);
   node.classList.toggle('going', at === null);
   node.firstChild.style.width = at ? `${at * 100}%` : '';
@@ -101,7 +103,7 @@ for (const v of [a, b]) {
 }
 /** Stop waiting at the end once nothing more is on its way. */
 const settle = () => { if (wantPlay && T.total && frame >= T.total - 1 && T.version === V.timeline.version && !moreComing()) wantPlay = false; };
-const moreComing = () => V.parts.some((p) => !p.direction && (p.job || p.note)); // the server only passes on a note while the agent is there
+const moreComing = () => V.parts.some((p) => !p.direction && ((p.job && !V.paused) || p.note)); // the server only passes on a note while the agent is there
 
 function load(next) {
   const mine = ++loading;
@@ -270,7 +272,7 @@ function drawCells() {
     u.fold.setAttribute('aria-label', `${shut ? 'Unfold' : 'Fold'} ${p.text}`);
     set(u.name, 'textContent', p.text);
     fact(u.fact, p.job ? null : p.error ? 'bad' : p.stale ? 'stale' : null);
-    gauge(u.gauge, jobOf(p));
+    gauge(u.gauge, jobOf(p), V.paused);
     tally(u.count, p, shut);
     // What is said about it sits in its own row, at the right.
     const said = V.parts.filter((c) => c.parent === p.id && c.direction), key = JSON.stringify(said.map((c) => [c.id, c.text, c.body, waitingOn(c)]));
@@ -386,7 +388,7 @@ function drawReel() {
     const p = partOf(s.id);
     const slot = tile(`box ${s.id}`, () => Object.assign(el('div', {}, newGauge()), { of: s.id }), s.x, s.w);
     set(slot, 'className', ['slot', !s.frames && 'gap', s.fold && 'shut', p?.job && 'busy'].filter(Boolean).join(' '));
-    gauge(slot.firstChild, jobOf(p));
+    gauge(slot.firstChild, jobOf(p), V.paused);
   }
   for (const [key, t] of tiles) if (!seen.has(key)) { t.remove(); tiles.delete(key); }
   const free = shown.filter((s) => s.frames && !s.fold), scale = free.length ? free[0].w / free[0].frames : 0;
@@ -812,7 +814,7 @@ function whereOf(p) {
 /** What is happening to a prompt you sent, shown on its picture and only as far as it is known. */
 function progressOf(p) {
   const over = trail(p.node), made = over.find((q) => q.job === 'rendering'); // work on a part covers what is in it, not what it is in
-  if (p.state === 'seen' && made) return [made.progress, made.progress === null ? 'Rendering' : `Rendering, ${Math.round(made.progress * 100)}%`];
+  if (p.state === 'seen' && made) return [made.progress, `${V.paused ? 'Paused' : 'Rendering'}${made.progress === null ? '' : `, ${Math.round(made.progress * 100)}%`}`, V.paused];
   if (p.state === 'sent' || !V.listening) return [undefined, 'Waiting for an agent'];
   const note = p.note ?? over.findLast((q) => q.note)?.note;
   return note ? [null, note] : [0, 'Picked up'];
@@ -821,8 +823,8 @@ function paintNotes() {
   for (const p of V.prompts) {
     const shot = p.state !== 'draft' && notes.get(p.id)?.querySelector('.shot');
     if (!shot) continue;
-    const [far, words] = progressOf(p);
-    gauge(shot.querySelector('.gauge'), far);
+    const [far, words, still] = progressOf(p);
+    gauge(shot.querySelector('.gauge'), far, still);
     shot.classList.toggle('waiting', far === undefined);
     set(shot.parentNode, 'title', words);
     if (shot.parentNode.ariaDescription !== words) shot.parentNode.ariaDescription = words;
@@ -1002,10 +1004,56 @@ function drawFinal() {
       place.replaceChildren(...(!shows ? [] : going ? [short, newGauge(), cancel]
         : [el('button', { className: f.state === 'failed' ? 'bad' : '', textContent: f.state === 'failed' ? `${word} failed` : `View ${word.toLowerCase()}`, title: f.error ?? name, onclick: () => showRender(what) })]));
     }
-    if (shows && going) { gauge(place.children[0], f.progress); place.title = `Rendering ${name}${percent(f)}`; } else place.title = '';
+    if (shows && going) { gauge(place.children[0], farOf(f), stillOf(what)); place.title = `${stillOf(what) ? 'Paused' : f.waiting ? 'Waiting' : 'Rendering'}: ${name}${percent(f)}`; } else place.title = '';
   }
   if (view.open) drawRender();
+  drawQueue();
 }
+
+// ---- what is rendering, and what waits for its turn
+const farOf = (f) => (f.waiting ? 0 : f.progress);
+/** Paused with everything else. A frame you ask for after that is still made. */
+const stillOf = (what) => V.paused && (what !== 'frame' || !!V.frame?.held);
+const queued = new Map();
+function drawQueue() {
+  $('open-queue').hidden = !V.queue;
+  if (!V.queue) return;
+  const items = V.queue.map(({ of, id }) => {
+    const p = of === 'clip' ? partOf(id) : V[of], going = of === 'clip' ? p?.job === 'rendering' : !p.waiting;
+    return { key: `${of} ${id ?? ''}`, name: of === 'clip' ? p?.text ?? id : `${p.title}, ${p.height}p`, going, far: p?.progress, still: stillOf(of) };
+  });
+  const making = items.filter((i) => i.going).length, waiting = items.length - making, state = V.paused ? 'paused' : '';
+  if ($('open-queue').dataset.state !== `${state}${items.length}`) {
+    $('open-queue').dataset.state = `${state}${items.length}`;
+    $('open-queue').innerHTML = V.paused ? HELD : LINES;
+    if (items.length) $('open-queue').append(el('span', { textContent: items.length }));
+  }
+  set($('open-queue'), 'title', V.paused ? 'Rendering is paused' : items.length ? [making && `${making} rendering`, waiting && `${waiting} waiting`].filter(Boolean).join(', ') : 'Nothing rendering');
+  if (!$('queue').matches(':popover-open')) return;
+  set($('queue-title'), 'textContent', V.paused ? 'Paused' : 'Renders');
+  if ($('pause').dataset.on !== String(V.paused)) { $('pause').dataset.on = V.paused; $('pause').innerHTML = V.paused ? GO : HELD; $('pause').append(V.paused ? 'Resume' : 'Pause all'); }
+  $('idle').hidden = items.length > 0;
+  for (const [key, row] of queued) if (!items.some((i) => i.key === key)) { row.remove(); queued.delete(key); }
+  items.forEach((i, at) => {
+    let row = queued.get(i.key);
+    if (!row) { queued.set(i.key, (row = el('li', {}, el('span', { className: 'name' }), el('span', { className: 'far' }), newGauge()))); row.children[1].innerHTML = CLOCK; }
+    if ($('queued').children[at] !== row) $('queued').insertBefore(row, $('queued').children[at] ?? null);
+    const [name, far, bar] = row.children, words = i.going ? (i.far ? `${Math.round(i.far * 100)}%` : '') : null;
+    set(name, 'textContent', i.name);
+    if (words === null) { if (!far.firstElementChild) far.innerHTML = CLOCK; far.title = 'Waiting'; } else { if (far.textContent !== words || far.firstElementChild) far.textContent = words; far.title = ''; }
+    row.classList.toggle('waiting', !i.going);
+    gauge(bar, i.going ? i.far : undefined, i.still);
+  });
+}
+$('queue').onbeforetoggle = (e) => {
+  if (e.newState !== 'open') return;
+  const at = $('open-queue').getBoundingClientRect();
+  $('queue').style.top = `${at.bottom + 6}px`;
+  $('queue').style.right = `${Math.max(8, Math.min(document.documentElement.clientWidth - at.right, document.documentElement.clientWidth - 308))}px`;
+};
+$('queue').ontoggle = drawQueue;
+$('pause').onclick = async () => { $('pause').disabled = true; await post('/pause', { on: !V.paused }); $('pause').disabled = false; };
+
 $('render-frame').onclick = async () => {
   if (!T.total) return;
   pause();
@@ -1045,7 +1093,7 @@ function drawRender() {
   $('render-before').hidden = done && !still && !unseen; // under a frame until it has loaded
   set($('render-wait'), 'textContent', unseen || (f.state === 'failed' ? f.error : f.whole && !done ? `This part only renders whole: ${f.whole} frames` : ''));
   $('render-wait').hidden = !$('render-wait').textContent;
-  gauge($('render-bar'), f.state === 'rendering' ? f.progress : undefined);
+  gauge($('render-bar'), f.state === 'rendering' ? farOf(f) : undefined, stillOf(shown));
   const src = done && !unseen ? `/renders/${encodeURIComponent(f.file)}?${f.stamp}` : null, [on, off] = still || f.format === 'gif' ? [image, film] : [film, image];
   off.hidden = true;
   off.removeAttribute('src');
@@ -1170,9 +1218,10 @@ live.addEventListener('progress', (e) => {
   const p = V && partOf(id), cell = rows.get(id);
   if (!p?.job) return;
   Object.assign(p, { job: 'rendering', progress });
-  if (cell) gauge(cell.ui.gauge, progress);
-  for (const t of tiles.values()) if (t.of === id) gauge(t.firstChild, progress);
+  if (cell) gauge(cell.ui.gauge, progress, V.paused);
+  for (const t of tiles.values()) if (t.of === id) gauge(t.firstChild, progress, V.paused);
   paintNotes();
+  drawQueue();
 });
 for (const what of ['final', 'frame']) live.addEventListener(what, (e) => { if (V && !(what === 'frame' && asking)) { V[what] = JSON.parse(e.data); drawFinal(); } });
 live.onerror = () => drawAgent('lost', 'Offline', 'The videospec server is not running');

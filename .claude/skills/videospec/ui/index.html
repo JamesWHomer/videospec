@@ -13,6 +13,7 @@
   <h1 id="title"></h1>
   <p id="agent" role="status"></p>
   <div id="final" role="status"><span data-of="frame"></span><span data-of="final"></span></div>
+  <button id="open-queue" class="icon" popovertarget="queue" aria-label="Render queue" hidden></button>
   <button id="open-settings" class="icon" aria-label="Settings" title="Settings" hidden><svg viewBox="0 0 16 16"><path d="M2 4.5h6M12 4.5h2M2 11.5h2M8 11.5h6"/><circle cx="10" cy="4.5" r="1.8"/><circle cx="6" cy="11.5" r="1.8"/></svg></button>
   <button id="render-frame" title="Render this frame at full quality" hidden>Render frame</button>
   <button id="open-render">Render</button>
@@ -90,6 +91,11 @@
   </form>
 </footer>
 
+<section id="queue" popover aria-labelledby="queue-title">
+  <div class="row"><h2 id="queue-title">Renders</h2><button id="pause"></button></div>
+  <ol id="queued"></ol>
+  <p id="idle">Nothing rendering</p>
+</section>
 
 <dialog id="render-dialog" aria-labelledby="render-title">
   <form method="dialog">

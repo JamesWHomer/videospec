@@ -1,6 +1,7 @@
 // Everything that touches ffmpeg or runs a render command.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
+import { freeze } from './freeze.mjs';
 
 const FFMPEG = process.env.FFMPEG || 'ffmpeg';
 const FFPROBE = process.env.FFPROBE || 'ffprobe';
@@ -8,23 +9,41 @@ const RATE = 48000;
 
 function killTree(child) {
   if (process.platform === 'win32') spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
-  else child.kill('SIGTERM');
+  else { child.kill('SIGTERM'); child.kill('SIGCONT'); } // a paused one has to go on to end
+}
+
+const going = new Map(); // what renders are running: each process, and the signal of the render it is for
+let held = null; // while paused: the signals of those renders, and when that is over
+
+/** Freeze these renders, given by their signals, and hold back whatever they would start next. Resolves with how to let them go on. */
+export async function pause(signals) {
+  const hold = (held = { signals: new Set(signals) });
+  hold.over = new Promise((r) => { hold.end = r; });
+  const go = () => { held = null; hold.end(); };
+  const pids = [...going].filter(([child, signal]) => child.pid && hold.signals.has(signal)).map(([child]) => child.pid);
+  try {
+    const release = pids.length ? await freeze(pids) : null;
+    return async () => { await release?.(); go(); };
+  } catch (e) { go(); throw e; }
 }
 
 /** Run a command (argv array, or one string for the shell). Resolves with its output; rejects with the end of it. */
-export function run(command, { cwd, onText, signal } = {}) {
+export async function run(command, { cwd, onText, signal } = {}) {
+  if (signal && held?.signals.has(signal)) await Promise.race([held.over, new Promise((r) => { if (signal.aborted) r(); else signal.addEventListener('abort', r, { once: true }); })]);
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(new Error('Cancelled'));
     const shell = typeof command === 'string';
     const child = spawn(shell ? command : command[0], shell ? [] : command.slice(1), { cwd, shell, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    if (signal) going.set(child, signal);
     let out = '';
     const take = (chunk) => { const s = chunk.toString(); out = (out + s).slice(-20000); onText?.(s); };
     child.stdout.on('data', take);
     child.stderr.on('data', take);
     const stop = () => killTree(child);
     signal?.addEventListener('abort', stop, { once: true });
-    child.on('error', (e) => reject(e.code === 'ENOENT' ? new Error(`Could not start "${shell ? command : command[0]}" from ${cwd ?? process.cwd()}`) : e));
+    child.on('error', (e) => { going.delete(child); reject(e.code === 'ENOENT' ? new Error(`Could not start "${shell ? command : command[0]}" from ${cwd ?? process.cwd()}`) : e); });
     child.on('close', (code) => {
+      going.delete(child);
       signal?.removeEventListener('abort', stop);
       if (signal?.aborted) reject(new Error('Cancelled'));
       else if (code) reject(new Error(out.trim().slice(-3000) || `Exited with code ${code}`));
