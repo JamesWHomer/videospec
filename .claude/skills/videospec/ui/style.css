@@ -301,8 +301,9 @@ dd { margin: 0; color: var(--quiet); }
   body { height: auto; min-height: 100%; }
   main { display: contents; }
   #stage { order: 1; }
-  #viewer { flex: none; width: 100%; height: min(56vh, calc((100vw - 28px) / var(--ratio))); }
+  #viewer { flex: none; width: 100%; height: min(max(40vh, 100vh - 420px), calc((100vw - 28px) / var(--ratio))); }
   footer { order: 2; }
+  #composer { position: sticky; bottom: 0; z-index: 4; box-shadow: 0 0 0 8px var(--room); } /* always in reach, however short the window */
   #spec { order: 3; border-radius: 0; }
   #edge { display: none; }
   #page { overflow: visible; }
