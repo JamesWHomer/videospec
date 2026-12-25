@@ -1,6 +1,7 @@
 const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.filter((k) => k != null)); return e; };
 const set = (node, key, value) => { if (node[key] !== value) node[key] = value; };
+const SPEAKER = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.500 6v4h2.500l3.500 3V3L5 6zM11 5.500q2 2.500 0 5"/></svg>';
 const PENCIL = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.500 13.500l.8-3L10.500 3.300a1.500 1.500 0 012.200 2.200L5.500 12.700z"/></svg>';
 
 let V = null; // what the server last said
@@ -78,7 +79,7 @@ for (const v of [a, b]) {
 }
 /** Stop waiting at the end once nothing more is on its way. */
 const settle = () => { if (wantPlay && T.total && frame >= T.total - 1 && T.version === V.timeline.version && !moreComing()) wantPlay = false; };
-const moreComing = () => V.parts.some((p) => p.job || p.note);
+const moreComing = () => V.parts.some((p) => !p.direction && (p.job || p.note));
 
 function load(next) {
   const mine = ++loading;
@@ -200,18 +201,28 @@ function drawMarks() {
 // ------------------------------------------------------------------ the spec tree
 
 const rows = new Map();
+/** What is said about the video comes before what is filmed, under a line saying what it applies to. */
+function inOrder(parent = null) {
+  const inside = V.parts.filter((p) => p.parent === parent?.id || (!parent && !p.parent));
+  const said = parent?.direction ? [] : inside.filter((p) => p.direction);
+  const all = (list) => list.flatMap((p) => [p, ...inOrder(p)]);
+  return [...(said.length ? [{ id: `about ${parent.id}`, depth: parent.depth + 1, label: parent.parent ? 'Applies to this whole part' : 'Applies to the whole video' }] : []), ...all(said), ...all(inside.filter((p) => !said.includes(p)))];
+}
 function drawTree() {
   const seen = new Set();
-  V.parts.forEach((p, i) => {
+  let before = null;
+  inOrder().forEach((p, i) => {
     seen.add(p.id);
     let row = rows.get(p.id);
-    if (!row) rows.set(p.id, (row = newRow(p.id)));
+    if (!row) rows.set(p.id, (row = p.label ? el('li', { className: 'about', textContent: p.label }) : newRow(p.id)));
     if ($('parts').children[i] !== row) $('parts').insertBefore(row, $('parts').children[i] ?? null);
+    row.style.setProperty('--depth', p.depth);
+    if (p.label) { before = p; return; }
     const busy = p.job || p.note;
     const count = V.prompts.filter((x) => x.node === p.id && x.state !== 'done').length;
-    const hasThumb = p.thumb || p.job || p.error || (p.kind === 'heading' && !p.inside);
-    set(row, 'className', ['part', p.kind, busy && 'busy', !hasThumb && 'no-thumb', p.kind === 'item' && p.start === undefined && 'quiet', p.id === shownPart && 'playing'].filter(Boolean).join(' '));
-    row.style.setProperty('--depth', p.depth);
+    const hasThumb = !p.direction && (p.thumb || p.job || p.error || p.note); // no picture box until there is a picture on its way
+    set(row, 'className', ['part', p.kind, p.direction && 'direction', before?.direction && !p.direction && 'first', busy && 'busy', !hasThumb && 'no-thumb', p.kind === 'item' && p.start === undefined && 'quiet', p.id === shownPart && 'playing'].filter(Boolean).join(' '));
+    before = p;
     const u = row.ui;
     if (row.depth !== p.depth) { row.depth = p.depth; u.guides.replaceChildren(...Array.from({ length: p.depth }, (_, d) => { const g = el('span', { className: 'guide' }); g.style.left = `${12 + d * 14}px`; return g; })); }
     set(u.thumb, 'className', `thumb${p.thumb ? '' : ' none'}`);
@@ -221,7 +232,11 @@ function drawTree() {
     if (p.job) u.fill.style.transform = `scaleX(${p.progress})`;
     set(u.name, 'textContent', p.text);
     set(u.name, 'title', p.body);
+    set(u.body, 'textContent', p.direction ? p.body : '');
+    set(u.body, 'title', p.direction ? p.body : '');
+    set(u.body, 'hidden', !p.direction || !p.body);
     fact(u.fact, p);
+    soundLine(u.sound, p);
     set(u.count, 'textContent', count || '');
     u.ask.setAttribute('aria-label', `Write a prompt about: ${p.text}`);
   });
@@ -230,26 +245,42 @@ function drawTree() {
 function fact(node, p) {
   const time = p.start === undefined ? '' : `${((p.end - p.start) / V.fps).toFixed(1)}s`;
   const text = p.job === 'rendering' ? `Rendering ${Math.round(p.progress * 100)}%` : p.job ? 'Waiting to render' : p.error ? `Failed: ${p.error}`
-    : p.note ? p.note : p.stale ? 'Spec changed since this was made' : time;
+    : p.note ? p.note : p.stale === 'direction' ? 'Direction changed since this was made' : p.stale ? 'Spec changed since this was made' : time;
   set(node, 'textContent', text);
   set(node, 'hidden', !text);
   set(node, 'className', `fact${p.error && !p.job ? ' bad' : ''}`);
 }
+/** The sound on a part, and which take of it to use. */
+function soundLine(node, p) {
+  const key = JSON.stringify(p.sound ?? null);
+  if (node.key === key) return;
+  node.key = key;
+  node.hidden = !p.sound;
+  if (!p.sound) return;
+  const { take, takes, stale } = p.sound;
+  const icon = el('span', { title: takes[take] });
+  icon.innerHTML = SPEAKER;
+  const pick = (i) => { const button = el('button', { type: 'button', textContent: i + 1, title: takes[i], ariaLabel: `Take ${i + 1}`, onclick: (e) => { e.stopPropagation(); if (i !== take) post('/take', { id: p.id, take: i }); } }); button.setAttribute('role', 'radio'); button.setAttribute('aria-checked', i === take); return button; };
+  const picks = el('span', { className: 'takes' }, ...takes.map((_, i) => pick(i)));
+  picks.setAttribute('role', 'radiogroup');
+  picks.setAttribute('aria-label', `Takes for ${p.text}`);
+  node.replaceChildren(icon, takes.length > 1 ? el('span', { textContent: 'Take' }) : el('span', { textContent: takes[0], className: 'file' }), ...(takes.length > 1 ? [picks] : []), ...(stale ? [el('span', { className: 'why', textContent: `Out of date: ${stale}` })] : []));
+}
 function newRow(id) {
   const row = el('li');
-  const u = (row.ui = { guides: el('span', { className: 'guides' }), thumb: el('div'), img: el('img', { alt: '' }), bar: el('span', { className: 'bar' }), fill: el('i'), name: el('button', { className: 'name' }), fact: el('div'), ask: el('button', { className: 'ask', title: 'Write a prompt about this' }), count: el('b') });
+  const u = (row.ui = { guides: el('span', { className: 'guides' }), thumb: el('div'), img: el('img', { alt: '' }), bar: el('span', { className: 'bar' }), fill: el('i'), name: el('button', { className: 'name' }), body: el('p', { className: 'body' }), fact: el('div'), sound: el('div', { className: 'sound', hidden: true }), ask: el('button', { className: 'ask', title: 'Write a prompt about this' }), count: el('b') });
   u.bar.append(u.fill);
   u.thumb.append(u.img, u.bar);
   u.ask.innerHTML = PENCIL;
   u.ask.prepend(u.count);
-  row.append(u.guides, u.thumb, el('div', {}, u.name, u.fact), u.ask);
+  row.append(u.guides, u.thumb, el('div', {}, u.name, u.body, u.fact, u.sound), u.ask);
   row.onclick = () => choose(id);
   u.ask.onclick = (e) => { e.stopPropagation(); choose(id); $('words').focus(); };
   return row;
 }
 /** Go to a part and aim the next prompt at all of it. */
 function choose(id) {
-  const chain = trail(id).reverse().find((p) => p.start !== undefined);
+  const chain = !partOf(id).direction && trail(id).reverse().find((p) => p.start !== undefined);
   if (chain && T.total) goto(chain.start);
   aim = { level: id };
   drawTarget();
@@ -282,7 +313,7 @@ function drawTarget() {
     button.setAttribute('aria-checked', on);
     return i ? [el('i', { textContent: '›', ariaHidden: 'true' }), button] : [button];
   }));
-  set($('hint'), 'textContent', level === 'frame' ? (box ? 'Click the picture to clear the box.' : 'Drag on the picture to box one area.') : level === 'video' ? 'About the whole video.' : 'About this whole part.');
+  set($('hint'), 'textContent', level === 'frame' ? (box ? 'Click the picture to clear the box.' : 'Drag on the picture to box one area.') : level === 'video' ? 'About the whole video.' : partOf(level).direction ? `About this direction, for ${partOf(level).reach}.` : 'About this whole part.');
 }
 
 function clearBox() { if (!box) return; box = null; $('box').hidden = true; drawTarget(); }
@@ -391,7 +422,7 @@ function newCard(p) {
 }
 function visit(p) {
   const s = spot(p);
-  if (s) goto(s.start); else toast('That part is not in the video right now.');
+  if (s) goto(s.start); else if (partOf(p.node)?.direction) choose(p.node); else toast('That part is not in the video right now.');
 }
 $('send-all').onclick = () => post('/send', { spec: true });
 
@@ -407,7 +438,7 @@ $('open-render').onclick = () => {
   const here = T.total ? trail(partAt(frame)?.id).filter((p) => p.clip || p.id !== 'video') : [];
   scope = 'video';
   $('scope').replaceChildren($('scope').firstElementChild, radio('scope', 'video', 'Whole video', true, () => (scope = 'video')), ...here.filter((p) => p.start !== undefined && !p.inside).map((p) => radio('scope', p.id, p.text, false, () => (scope = p.id))));
-  $('render-note').textContent = !T.total ? 'Nothing has been rendered yet.' : V.parts.some((p) => p.job || p.stale) ? 'Some parts are still changing. This uses each part as it is now.' : 'Saved to the renders folder next to your spec.';
+  $('render-note').textContent = !T.total ? 'Nothing has been rendered yet.' : V.parts.some((p) => p.job || p.stale || p.sound?.stale) ? 'Some parts are still changing. This uses each part as it is now.' : 'Saved to the renders folder next to your spec.';
   $('start-render').disabled = !T.total;
   $('render-dialog').showModal();
 };

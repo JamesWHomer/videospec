@@ -69,17 +69,22 @@ export async function ingest(source, base, { width, height, fps, final = false, 
 
 const quote = (file) => `file '${file.replaceAll('\\', '/').replaceAll("'", "'\\''")}'`;
 
-/** Join ingested parts, in order, into one file. `soundtrack` runs under all of it, starting `from` seconds in. */
-export async function join(bases, out, { silent, soundtrack, from = 0, signal }) {
+/** Join ingested parts, in order, into one file, with `sounds` laid over them: [{ file, seconds, from, to }], in seconds of the result. */
+export async function join(bases, out, { silent, sounds: beds = [], signal }) {
   const list = `${out}.txt`, sounds = `${out}.wav.txt`;
   await fs.writeFile(list, bases.map((b) => quote(`${b}.mp4`)).join('\n'));
   await fs.writeFile(sounds, bases.map((b) => quote(`${b}.wav`)).join('\n'));
   const inputs = ['-f', 'concat', '-safe', '0', '-i', list], sound = [];
-  if (!silent || soundtrack) {
+  if (!silent || beds.length) {
     inputs.push('-f', 'concat', '-safe', '0', '-i', sounds);
-    if (soundtrack) {
-      inputs.push('-ss', String(from), '-i', soundtrack);
-      sound.push('-filter_complex', '[1:a][2:a]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.97:level=false[a]', '-map', '[a]');
+    if (beds.length) {
+      const laid = beds.map(({ file, seconds, from, to }, i) => {
+        inputs.push('-i', file);
+        const skip = Math.max(0, -from), length = to - Math.max(0, from);
+        const fade = seconds - skip > length + 0.05 ? `,afade=t=out:st=${Math.max(0, length - 0.3)}:d=0.3` : ''; // too long for its part: do not chop it
+        return `[${i + 2}:a:0]aresample=${RATE},aformat=channel_layouts=stereo,atrim=start=${skip}:duration=${length},asetpts=PTS-STARTPTS${fade},adelay=${Math.round(Math.max(0, from) * RATE)}S:all=1[s${i}]`;
+      });
+      sound.push('-filter_complex', `${laid.join(';')};[1:a]${beds.map((_, i) => `[s${i}]`).join('')}amix=inputs=${beds.length + 1}:duration=first:normalize=0,alimiter=limit=0.97:level=false:latency=1[a]`, '-map', '[a]');
     } else sound.push('-map', '1:a');
     sound.push('-c:a', 'aac', '-b:a', '256k');
   }
@@ -93,6 +98,19 @@ export function still(file, frame, fps, out, { width, box } = {}) {
   if (box) filters.push(`drawbox=x=iw*${box.x}:y=ih*${box.y}:w=iw*${box.w}:h=ih*${box.h}:color=yellow:t=3`);
   if (width) filters.push(`scale=${width}:-2`);
   return ffmpeg(['-ss', String(Math.max(0, (frame - 0.5) / fps)), '-i', file, '-frames:v', '1', ...(filters.length ? ['-vf', filters.join(',')] : []), '-q:v', '3', '-update', '1', out]);
+}
+
+/** What can be checked about a sound without hearing it: length, loudness, and a picture of it with a line every `step` seconds. */
+export async function listen(file, picture) {
+  const { format, streams } = JSON.parse(await run([FFPROBE, '-v', 'error', '-select_streams', 'a', '-show_entries', 'format=duration:stream=duration', '-of', 'json', file]).catch(() => '{}'));
+  const seconds = Number(streams?.[0]?.duration ?? format?.duration);
+  if (!streams?.length || !(seconds > 0)) throw new Error(`${file} has no sound in it.`);
+  const step = seconds <= 30 ? 1 : seconds <= 150 ? 5 : 30;
+  const out = await run([FFMPEG, '-hide_banner', '-nostdin', '-y', '-i', file, '-filter_complex',
+    `[0:a:0]asplit[a][b];[a]ebur128=peak=true:framelog=quiet[m];[b]aformat=channel_layouts=mono,showwavespic=s=1200x200:colors=white:scale=sqrt,drawgrid=w=${(1200 * step) / seconds}:h=0:t=1:c=gray@0.7[p]`,
+    '-map', '[m]', '-f', 'null', '-', '-map', '[p]', '-frames:v', '1', '-update', '1', picture]);
+  const last = (re) => [...out.matchAll(re)].pop()?.[1] ?? '-inf';
+  return { seconds, step, loudness: last(/I:\s+(-?[\d.]+|-inf) LUFS/g), peak: last(/Peak:\s+(-?[\d.]+|-inf) dBFS/g) };
 }
 
 /** Nine evenly spaced frames on one image, so the agent can look at what it made. */

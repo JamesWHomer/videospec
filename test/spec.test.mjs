@@ -43,10 +43,10 @@ test('comments, code and rules do not become parts', () => {
   assert.equal(outline(t), 'F\n  real');
 });
 
-test('bullets beside sub-headings are details, not parts', () => {
+test('bullets beside sub-headings are direction, not parts', () => {
   const t = parse('# F\n- style: clay\n## One\n- shot');
-  assert.equal(t.children[0].detail, true);
-  assert.equal(t.children[1].children[0].detail, undefined);
+  assert.equal(t.children[0].direction, true);
+  assert.equal(t.children[1].children[0].direction, undefined);
 });
 
 test('ids survive rewording, inserting, reordering and moving', () => {

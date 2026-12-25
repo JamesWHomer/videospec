@@ -52,12 +52,15 @@ A tiny lighthouse at the edge of a quiet sea. Handmade and toy-like.
 - The beam finds it and it turns for home
 ```
 
+Write it in any shape. Sections that describe the video instead of being filmed, such as an overview, a style or the sound, are fine anywhere: the agent works out which is which, and the app lists them apart from the parts it films. If it gets one wrong, tell it.
+
 Headings then nested lists is a good default, but one sentence is a valid spec. Say less than you think you need to: what you leave out, the agent decides, and you can always correct it. `<!-- comments -->` stay out of the tree.
 
 ## The app
 
 - **Tree**: your spec, with a thumbnail and live progress on each part. The pencil writes a prompt about that part.
 - **Picture**: plays straight through every part, and carries on by itself when the next one arrives. Drag on it to box an area.
+- **Sound**: effects come with each part. Music and ambience go under any part, or the whole video, and the agent can offer a few takes: pick one in the tree and it swaps in where you are.
 - **Prompts**: aimed at the exact frame by default. Click a higher level above the text box to widen it. Save them up and *Send all*, or *Send now*.
 - **Spec edits**: edit the file in any editor. The change shows up beside your prompts, and goes to the agent when you send it.
 - **Render**: full quality at the size you pick, for the whole video or one part. It repeats the commands the agent used, so it does not need the agent.
@@ -73,7 +76,7 @@ If a prompt clearly adds to the spec or contradicts it, the agent makes the smal
 
 ## How it works
 
-`videospec.mjs open` starts a small server that only this computer can reach. It reads the spec into a tree, runs the agent's render commands, joins the clips and serves the app. The agent talks to it with the same command: `render` to add a clip, `wait` to receive your prompts, `done` to close one.
+`videospec.mjs open` starts a small server that only this computer can reach. It reads the spec into a tree, runs the agent's render commands, joins the clips, lays the sound under them and serves the app. The agent talks to it with the same command: `render` to add a clip, `audio` to add sound, `direction` to mark what is not filmed, `wait` to receive your prompts, `done` to close one.
 
 | File in `.claude/skills/videospec` | |
 | --- | --- |

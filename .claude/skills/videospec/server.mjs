@@ -7,10 +7,14 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
 import { parse, adopt, walk, wording, diff, showDiff } from './spec.mjs';
-import { run, ingest, join, still, sheet, checkTools } from './media.mjs';
+import { run, ingest, join, listen, still, sheet, checkTools } from './media.mjs';
 
-const UI = path.join(path.dirname(fileURLToPath(import.meta.url)), 'ui');
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const UI = path.join(HERE, 'ui');
+/** Which version of this tool a server is running, so `open` can replace an older one. */
+export const CODE = createHash('sha1').update(['server.mjs', 'spec.mjs', 'media.mjs'].map((f) => fs.readFileSync(path.join(HERE, f))).join()).digest('hex').slice(0, 12);
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.mp4': 'video/mp4', '.jpg': 'image/jpeg', '.png': 'image/png' };
 
 export const dataDir = (spec) => path.join(path.dirname(spec), '.videospec', path.basename(spec, path.extname(spec)));
@@ -29,7 +33,7 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
 
   const S = {
     size: [1920, 1080], fps: 24, preview: 480, n: 0,
-    tree: null, read: null, clips: {}, notes: {}, errors: {}, prompts: [], audio: null,
+    tree: null, read: null, clips: {}, direction: {}, sounds: {}, laid: '[]', notes: {}, errors: {}, prompts: [],
     timeline: { version: 0, segs: [], total: 0, audio: false }, final: null, specSent: false,
   };
   try { Object.assign(S, JSON.parse(fs.readFileSync(at('state.json'), 'utf8'))); } catch { /* first run */ }
@@ -40,6 +44,8 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
   if (!Number.isInteger(S.fps) || S.fps < 1) throw new Error('--fps is a whole number, like 24');
   if (S.final?.state === 'rendering') S.final = null;
   S.notes = {};
+  if (S.audio) S.sounds.video ??= { files: [{ file: S.audio, seconds: 1e6 }], take: 0 }; // from before sounds could go on any part
+  delete S.audio;
 
   const jobs = new Map(); // id -> { state, progress, abort }
   const streams = new Set();
@@ -77,6 +83,30 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     return t;
   };
 
+  // Some of a spec is filmed and some of it is direction: style, setting, music, anything said about
+  // the video. Only a reader can tell which, so the agent marks it. Direction applies to the part it
+  // sits in, and whatever is inside it is direction too. A chain is [root, ..., node].
+  const isDirection = (chain) => chain.some((n) => S.direction[n.id] ?? n.direction);
+  const scopeOf = (chain) => { while (chain.length > 1 && isDirection(chain)) chain = chain.slice(0, -1); return chain; };
+  /** All that applies to a part from above it. Direction with a sound of its own is about that sound, not the picture. */
+  const guidance = (chain) => chain.slice(0, -1).flatMap((n, i) => [n.body,
+    ...n.children.filter((c) => !S.sounds[c.id] && isDirection([...chain.slice(0, i + 1), c])).map(wording)]).filter(Boolean).join('\n');
+  const asks = (chain) => ({ said: wording(chain.at(-1)), under: guidance(chain) });
+  /** Why a part's clip no longer matches the spec, if it does not. */
+  const stale = (chain) => {
+    const clip = S.clips[chain.at(-1).id], now = clip && asks(chain);
+    return !clip ? null : clip.said !== now.said ? 'spec' : clip.under !== undefined && clip.under !== now.under ? 'direction' : null;
+  };
+  const chains = () => { const out = []; walk(S.tree, (n, parents) => out.push([...parents, n])); return out; };
+  /** Sorting the spec does not change it: what was up to date stays so. */
+  function resort(change) {
+    const clips = chains().filter((c) => S.clips[c.at(-1).id] && !stale(c));
+    const going = [...jobs].filter(([id, job]) => trail(id) && job.asked.under === guidance(trail(id)));
+    change();
+    for (const c of clips) Object.assign(S.clips[c.at(-1).id], asks(c));
+    for (const [id, job] of going) job.asked.under = guidance(trail(id));
+  }
+
   function readSpec() {
     let text;
     try { text = fs.readFileSync(spec, 'utf8'); } catch { return; } // mid-save or moved: keep the last one
@@ -84,7 +114,7 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     specText = text;
     S.tree = adopt(parse(text, path.basename(spec, path.extname(spec))), S.tree);
     S.read ??= text;
-    if (segments().map((s) => s.id).join() !== S.timeline.segs.map((s) => s.id).join()) assemble().catch(report);
+    relay()?.catch(report);
     changed();
   }
   const report = (e) => console.error(e.message);
@@ -93,10 +123,63 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
   // ---------------------------------------------------------------- timeline
 
   /** Clips in spec order. A clip covers its part and everything inside it. */
-  function segments(node = S.tree) {
-    const clip = S.clips[node.id];
+  function segments(chain = [S.tree]) {
+    if (isDirection(chain)) return [];
+    const node = chain.at(-1), clip = S.clips[node.id];
     if (clip) return [{ id: node.id, ver: clip.ver, frames: clip.frames }];
-    return node.children.flatMap((c) => segments(c));
+    return node.children.flatMap((c) => segments([...chain, c]));
+  }
+
+  /** Where each part is in a timeline, in frames: Map of id to { start, end }. */
+  function places({ segs }) {
+    const ranges = new Map();
+    const place = (node, start, end, marks) => { // parts inside one clip, where the agent said they start
+      ranges.set(node.id, { start, end });
+      const marked = node.children.filter((c) => marks?.[c.id] !== undefined);
+      const base = segs.find((s) => start >= s.start && start < s.start + s.frames)?.start ?? 0;
+      marked.forEach((c, i) => place(c, Math.min(end, base + marks[c.id]), i + 1 < marked.length ? Math.min(end, base + marks[marked[i + 1].id]) : end, marks));
+    };
+    const visit = (node) => {
+      const seg = segs.find((s) => s.id === node.id);
+      if (seg) return place(node, seg.start, seg.start + seg.frames, S.clips[node.id]?.marks);
+      node.children.forEach(visit);
+      const inner = node.children.map((c) => ranges.get(c.id)).filter(Boolean);
+      if (inner.length) ranges.set(node.id, { start: inner[0].start, end: inner.at(-1).end });
+    };
+    visit(S.tree);
+    return ranges;
+  }
+
+  // A sound plays under the part it is on. On a line of direction, such as "Music: slow piano", it
+  // plays under whatever that line applies to.
+  /** Sounds as they lie in a timeline: [{ id, file, seconds, start, end }], start and end in frames. */
+  function beds(timeline) {
+    const ranges = places(timeline);
+    return chains().flatMap((c) => {
+      const s = S.sounds[c.at(-1).id], range = s && ranges.get(scopeOf(c).at(-1).id);
+      return range && fs.existsSync(s.files[s.take].file) ? [{ id: c.at(-1).id, ...s.files[s.take], ...range }] : [];
+    });
+  }
+  const filmed = (chain) => { // nothing left to make here
+    if (chain.some((n) => S.clips[n.id])) return true;
+    const inner = chain.at(-1).children.map((c) => [...chain, c]).filter((c) => !isDirection(c));
+    return inner.length > 0 && inner.every(filmed);
+  };
+  /** Why a sound no longer fits, if it does not. While parts are still missing its length says nothing. */
+  function misfit(chain, ranges) {
+    const s = S.sounds[chain.at(-1).id], scope = scopeOf(chain), range = ranges.get(scope.at(-1).id);
+    if (!fs.existsSync(s.files[s.take].file)) return 'the file is gone';
+    if (scope !== chain && s.said !== undefined && s.said !== wording(chain.at(-1))) return 'the spec changed since it was made';
+    const now = range && (range.end - range.start) / S.fps;
+    return now && s.fits && filmed(scope) && Math.abs(now - s.fits) > 0.2 ? `made for ${s.fits.toFixed(1)}s, now ${now.toFixed(1)}s` : null;
+  }
+  /** What a sound is made to match: the length of its part, or its own when that is not finished yet. */
+  const fitting = (chain, seconds) => { const scope = scopeOf(chain), r = places(S.timeline).get(scope.at(-1).id); return r && filmed(scope) ? (r.end - r.start) / S.fps : seconds; };
+
+  /** Join again if the order of the parts or the sounds under them changed. */
+  function relay() {
+    const ids = (segs) => segs.map((s) => s.id).join();
+    return ids(segments()) !== ids(S.timeline.segs) || JSON.stringify(beds(S.timeline)) !== S.laid ? assemble() : null;
   }
 
   let building = null, again = false;
@@ -111,19 +194,22 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     const segs = segments().map((s) => { const seg = { ...s, start }; start += s.frames; return seg; });
     const version = ++S.n;
     const silent = !segs.some((s) => S.clips[s.id].audio);
-    if (segs.length) await join(segs.map((s) => clipBase(s)), at(`preview-${version}.mp4`), { silent, soundtrack: S.audio });
-    S.timeline = { version, segs, total: start, audio: !silent || !!S.audio };
+    const laid = beds({ segs });
+    if (segs.length) await join(segs.map((s) => clipBase(s)), at(`preview-${version}.mp4`), { silent, sounds: inSeconds(laid) });
+    S.timeline = { version, segs, total: start, audio: !silent || laid.length > 0 };
+    S.laid = JSON.stringify(laid);
     changed();
     // Files a player still has open cannot be removed on Windows; they go next time.
     const keep = new Set(segs.map((s) => path.basename(clipBase(s))));
     const old = fs.readdirSync(home).filter((f) => /^preview-\d+\.mp4$/.test(f)).sort((a, b) => b.match(/\d+/)[0] - a.match(/\d+/)[0]).slice(4);
     for (const f of old) fs.rm(at(f), { force: true }, () => {});
     for (const f of fs.readdirSync(at('clips'))) {
-      const base = f.replace(/\.(mp4|wav|jpg)$/, '');
+      const base = f.replace(/(\.sound)?\.(mp4|wav|jpg)$/, '');
       const [, id, ver] = base.match(/^(.*)\.(\d+)$/) ?? [];
       if (id && !keep.has(base) && S.clips[id]?.ver !== Number(ver) && !jobs.has(id)) fs.rm(at('clips', f), { force: true }, () => {});
     }
   }
+  const inSeconds = (laid, from = 0) => laid.map((b) => ({ ...b, from: (b.start - from) / S.fps, to: (b.end - from) / S.fps }));
   const clipBase = ({ id, ver }) => at('clips', `${id}.${ver}`);
 
   // ---------------------------------------------------------------- rendering
@@ -155,15 +241,16 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
   async function render(id, how) {
     const parts = need(id);
     const node = parts.at(-1);
+    if (isDirection(parts)) throw new Problem(`"${id}" is marked as direction, so it is not filmed. If it should be: direction off ${id}`);
     const above = parts.slice(0, -1).find((p) => S.clips[p.id]);
     if (above) throw new Problem(`"${above.id}" already has a clip that covers "${id}". Render "${above.id}" instead, or run: drop ${above.id}`);
     jobs.get(id)?.abort.abort();
-    const job = { state: 'queued', progress: 0, abort: new AbortController() };
+    // Hold it to what the spec asks for now, not when the render ends.
+    const job = { state: 'queued', progress: 0, abort: new AbortController(), asked: asks(parts) };
     jobs.set(id, job);
     delete S.errors[id];
     changed();
     const ver = ++S.n;
-    const said = wording(node); // what the spec asks for now, not when the render ends
     const base = clipBase({ id, ver });
     const signal = job.abort.signal;
     try {
@@ -179,13 +266,13 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
         if (!how.file) await fsp.rm(file, { force: true });
         return info;
       });
-      const picks = await sheet(`${base}.mp4`, made.frames, `${base}.jpg`);
+      const [picks, heard] = await Promise.all([sheet(`${base}.mp4`, made.frames, `${base}.jpg`), made.audio ? listen(`${base}.wav`, `${base}.sound.jpg`) : null]);
       if (jobs.get(id) !== job) throw new Error('Cancelled');
-      S.clips[id] = { ver, ...how, frames: made.frames, audio: made.audio, said };
+      S.clips[id] = { ver, ...how, frames: made.frames, audio: made.audio, ...job.asked };
       walk(node, (n) => { delete S.notes[n.id]; delete S.errors[n.id]; if (n !== node) delete S.clips[n.id]; });
       jobs.delete(id);
       await assemble();
-      return `${id}: ${made.frames} frames, ${seconds(made.frames)}s, now in the video.\nLook at it: ${base}.jpg (frames ${picks.join(', ')})\nClip: ${base}.mp4`;
+      return `${id}: ${made.frames} frames, ${seconds(made.frames)}s, now in the video.\nLook at it: ${base}.jpg (frames ${picks.join(', ')})\n${heard ? `Its sound: ${loud(heard)}: ${base}.sound.jpg\n` : ''}Clip: ${base}.mp4`;
     } catch (e) {
       if (jobs.get(id) === job) { jobs.delete(id); if (!signal.aborted) S.errors[id] = e.message; }
       changed();
@@ -193,6 +280,8 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
       throw new Problem(`${id} failed to render:\n${e.message}`);
     }
   }
+
+  const loud = (h) => `${h.loudness} LUFS, peak ${h.peak} dB, a line every ${h.step}s`;
 
   function marksFor(id, marks) {
     const inside = new Set();
@@ -209,7 +298,7 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     if (S.final?.state === 'rendering') throw new Problem('A full quality render is already running.');
     if (!(height >= 144 && height <= 4320)) throw new Problem('Give a height between 144 and 4320, like 1080.');
     const node = need(id).at(-1);
-    const segs = segments(node);
+    const segs = segments(need(id));
     if (!segs.length) throw new Problem('Nothing has been rendered yet.');
     const file = `${path.basename(spec, path.extname(spec))}${id === 'video' ? '' : `-${id}`}-${height}p.mp4`;
     const abort = (finalAbort = new AbortController());
@@ -241,7 +330,9 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
           return { base, small: info.source.height < size.height * 0.9, id: seg.id, ...info };
         }).catch((e) => { if (!signal.aborted) { job.error = `${seg.id}: ${e.message}`; abort.abort(); } throw e; })));
         const from = S.timeline.segs.find((s) => s.id === segs[0].id)?.start ?? 0;
-        await join(parts.map((p) => p.base), path.join(outDir, file), { silent: !parts.some((p) => p.audio), soundtrack: S.audio, from: from / S.fps, signal });
+        const until = from + segs.reduce((n, s) => n + s.frames, 0);
+        const laid = beds(S.timeline).filter((b) => b.start < until && b.end > from);
+        await join(parts.map((p) => p.base), path.join(outDir, file), { silent: !parts.some((p) => p.audio), sounds: inSeconds(laid, from), signal });
         const small = parts.filter((p) => p.small).map((p) => p.id);
         Object.assign(job, { state: 'done', progress: 1, path: path.join(outDir, file), stamp: Date.now(), small });
         return `Rendered ${job.path}${small.length ? `\nScaled up from a smaller source: ${small.join(', ')}` : ''}`;
@@ -287,14 +378,19 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     setTimeout(deliver, 60);
   }
 
+  const reach = (chain) => { const at = scopeOf(chain).at(-1); return at.id === 'video' ? 'the whole video' : `everything in "${at.id}"`; };
   const pct = (n) => `${Math.round(n * 100)}%`;
   function describe(p) {
     const lines = [`[${p.id}] ${p.where.join(' > ')}  (id: ${p.node})`];
+    const chain = trail(p.node);
     if (p.frame) {
       lines.push(`  frame ${p.frame.global} of the video = frame ${p.frame.local} (${(p.frame.local / S.fps).toFixed(3)}s) of clip "${p.frame.clip}"`);
       if (p.region) lines.push(`  boxed area: x ${pct(p.region.x)} to ${pct(p.region.x + p.region.w)}, y ${pct(p.region.y)} to ${pct(p.region.y + p.region.h)}`);
       lines.push(`  what they saw: ${at('stills', `${p.id}.png`)}`);
-    } else lines.push(p.node === 'video' ? '  about the whole video' : '  about this whole part');
+      for (const b of beds(S.timeline)) if (p.frame.global >= b.start && p.frame.global < b.end) lines.push(`  what was playing: ${b.file} at ${((p.frame.global - b.start) / S.fps).toFixed(2)}s (on ${b.id})`);
+    } else lines.push(p.node === 'video' ? '  about the whole video' : chain && isDirection(chain) ? `  about this direction, which applies to ${reach(chain)}` : '  about this whole part');
+    const s = !p.frame && S.sounds[p.node];
+    if (s) lines.push(`  its sound: ${s.files[s.take].file}${s.files.length > 1 ? ` (take ${s.take + 1} of ${s.files.length})` : ''}`);
     lines.push(`  "${p.text}"`);
     return lines.join('\n');
   }
@@ -328,35 +424,25 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
 
   function view() {
     const { timeline } = S;
-    const ranges = new Map();
-    const place = (node, start, end, marks) => { // parts inside one clip, where the agent said they start
-      ranges.set(node.id, { start, end });
-      const marked = node.children.filter((c) => marks?.[c.id] !== undefined);
-      const base = timeline.segs.find((s) => start >= s.start && start < s.start + s.frames)?.start ?? 0;
-      marked.forEach((c, i) => place(c, Math.min(end, base + marks[c.id]), i + 1 < marked.length ? Math.min(end, base + marks[marked[i + 1].id]) : end, marks));
-    };
-    const visit = (node) => {
-      const seg = timeline.segs.find((s) => s.id === node.id);
-      if (seg) return place(node, seg.start, seg.start + seg.frames, S.clips[node.id]?.marks);
-      node.children.forEach(visit);
-      const inner = node.children.map((c) => ranges.get(c.id)).filter(Boolean);
-      if (inner.length) ranges.set(node.id, { start: inner[0].start, end: inner.at(-1).end });
-    };
-    visit(S.tree);
+    const ranges = places(timeline);
 
     const parts = [];
     walk(S.tree, (n, parents) => {
       const clip = S.clips[n.id];
       const job = jobs.get(n.id);
       const range = ranges.get(n.id);
+      const chain = [...parents, n];
       const part = { id: n.id, parent: parents.at(-1)?.id ?? null, depth: parents.length, text: n.text, body: n.body, kind: n.kind, leaf: !n.children.length };
+      if (isDirection(chain)) Object.assign(part, { direction: true, reach: reach(chain) });
+      const s = S.sounds[n.id];
+      if (s) part.sound = { take: s.take, takes: s.files.map((f) => path.basename(f.file)), chosen: !!s.chosen, stale: misfit(chain, ranges) };
       if (range) {
         Object.assign(part, range);
         const mid = Math.floor(range.start + (range.end - range.start) * 0.4);
         const seg = timeline.segs.find((s) => mid >= s.start && mid < s.start + s.frames);
         if (seg) part.thumb = `/thumb/${seg.id}/${seg.ver}/${mid - seg.start}.jpg`;
       }
-      if (clip) { part.clip = true; if (clip.said !== wording(n)) part.stale = true; }
+      if (clip && !part.direction) { part.clip = true; part.stale = stale(chain); }
       if (parents.some((p) => S.clips[p.id])) part.inside = true;
       if (job) Object.assign(part, { job: job.state, progress: job.progress });
       if (S.errors[n.id]) part.error = S.errors[n.id].split('\n').at(-1);
@@ -377,13 +463,15 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     status() {
       const v = view();
       const rows = v.parts.map((p) => {
-        const state = p.job ? `${p.job} ${pct(p.progress)}` : p.error ? `FAILED: ${p.error}` : p.stale ? 'OUT OF DATE (spec changed since it was rendered)'
+        const state = p.direction ? `direction for ${p.reach}` : p.job ? `${p.job} ${pct(p.progress)}` : p.error ? `FAILED: ${p.error}` : p.stale ? `OUT OF DATE (${p.stale === 'spec' ? 'spec' : 'the direction it follows'} changed since it was rendered)`
           : p.clip ? 'built' : p.inside ? 'inside the clip above' : p.start !== undefined ? '' : '-';
         const time = p.start === undefined ? '' : `  ${seconds(p.start)}-${seconds(p.end)}s`;
-        return `${'  '.repeat(p.depth)}${p.id}  "${p.text.length > 80 ? `${p.text.slice(0, 80)}...` : p.text}"  ${state}${time}${p.note ? `  [${p.note}]` : ''}`;
+        const s = p.sound;
+        const sound = s ? `  sound: ${s.takes[s.take]}${s.takes.length > 1 ? ` (take ${s.take + 1} of ${s.takes.length}${s.chosen ? ', the human\'s pick' : ''})` : ''}${s.stale ? ` OUT OF DATE (${s.stale})` : ''}` : '';
+        return `${'  '.repeat(p.depth)}${p.id}  "${p.text.length > 80 ? `${p.text.slice(0, 80)}...` : p.text}"  ${state}${time}${sound}${p.note ? `  [${p.note}]` : ''}`;
       });
       const size = dims(S.preview);
-      const out = [`${spec}`, `${S.size.join('x')} at ${S.fps} fps, preview ${size.width}x${size.height}, ${v.timeline.total} frames (${seconds(v.timeline.total)}s)${S.audio ? `, soundtrack ${S.audio}` : ''}`, '', ...rows];
+      const out = [`${spec}`, `${S.size.join('x')} at ${S.fps} fps, preview ${size.width}x${size.height}, ${v.timeline.total} frames (${seconds(v.timeline.total)}s)`, '', ...rows];
       const open = S.prompts.filter((p) => p.state === 'seen');
       if (open.length) out.push('', 'Prompts you have picked up but not closed:', '', open.map(describe).join('\n\n'));
       const sent = S.prompts.filter((p) => p.state === 'sent').length;
@@ -429,13 +517,52 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
       await assemble();
       return `${id} has no clip now.`;
     },
-    async audio({ args: [file], cwd }) {
-      if (!file) throw new Problem('audio <file>, or audio none');
-      const full = file === 'none' ? null : path.resolve(cwd, file);
-      if (full && !fs.existsSync(full)) throw new Problem(`No file at ${full}`);
-      S.audio = full;
+    async direction({ args }) {
+      const off = args[0] === 'off', ids = off ? args.slice(1) : args;
+      if (!ids.length) throw new Problem('direction <id>..., or direction off <id>...');
+      for (const id of ids) { need(id); if (id === 'video') throw new Problem('The whole video cannot be direction.'); }
+      resort(() => { for (const id of ids) { S.direction[id] = !off; delete S.errors[id]; } });
+      changed();
+      await relay();
+      return ids.map((id) => (isDirection(trail(id)) ? `${id}: direction for ${reach(trail(id))}` : `${id}: filmed`)).join('\n');
+    },
+    async audio({ args, cwd }) {
+      const [id, files] = args.length > 1 ? [args[0], args.slice(1)] : ['video', args];
+      if (!files.length) throw new Problem('audio [id] <file> [another take]..., or audio [id] none');
+      const chain = need(id), scope = scopeOf(chain);
+      if (files[0] === 'none') {
+        resort(() => delete S.sounds[id]);
+        await assemble();
+        return `No sound on ${id}.`;
+      }
+      const full = files.map((f) => path.resolve(cwd, f));
+      for (const f of full) if (!fs.existsSync(f)) throw new Problem(`No file at ${f}`);
+      const pictures = full.map((_, i) => at('tmp', `${id}.take-${i + 1}.jpg`));
+      const heard = await Promise.all(full.map((f, i) => listen(f, pictures[i]))).catch((e) => { throw new Problem(e.message); });
+      resort(() => { S.sounds[id] = { files: full.map((file, i) => ({ file, seconds: heard[i].seconds })), take: 0, said: wording(chain.at(-1)), fits: fitting(chain, heard[0].seconds) }; });
+      delete S.notes[id];
       await assemble();
-      return full ? `Soundtrack: ${full}` : 'No soundtrack.';
+      const range = places(S.timeline).get(scope.at(-1).id);
+      const lasts = range && (range.end - range.start) / S.fps;
+      return [
+        ...heard.map((h, i) => `${path.basename(full[i])}: ${h.seconds.toFixed(2)}s, ${loud(h)}: ${pictures[i]}`),
+        range ? `Plays under ${scope.at(-1).id}, ${seconds(range.start)}-${seconds(range.end)}s (${lasts.toFixed(2)}s).${heard.some((h) => h.seconds > lasts + 0.05) ? ' What does not fit is faded out.' : ''}`
+          : `${scope.at(-1).id} is not in the video yet, so this waits for it.${scope === chain && chain.length > 1 ? ` If "${id}" is a line about sound and not something to film, say so: direction ${id}` : ''}`,
+        ...(full.length > 1 ? ['The human picks a take in the UI. Until then it is the first one.'] : []),
+      ].join('\n');
+    },
+    ok({ args }) {
+      const ranges = places(S.timeline);
+      const ids = args[0] === 'all' ? chains().map((c) => c.at(-1).id).filter((id) => S.clips[id] || S.sounds[id]) : args;
+      if (!ids.length) throw new Problem('ok <id>..., or ok all');
+      for (const id of ids) {
+        const chain = need(id), s = S.sounds[id];
+        if (!S.clips[id] && !s) throw new Problem(`"${id}" has no clip or sound.`);
+        if (S.clips[id]) Object.assign(S.clips[id], asks(chain));
+        if (s) Object.assign(s, { said: wording(chain.at(-1)), fits: fitting(chain, s.files[s.take].seconds) });
+      }
+      changed();
+      return 'Marked as up to date.';
     },
     sync({ args: [id] }) {
       const changes = unread();
@@ -542,6 +669,13 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
         return json({});
       }
       if (top === 'send') { sendPrompts(body.ids, body.spec); return json({}); }
+      if (top === 'take') {
+        const s = S.sounds[body.id];
+        if (!s?.files[body.take]) throw new Problem('That take is gone.');
+        Object.assign(s, { take: body.take, chosen: true });
+        await assemble();
+        return json({});
+      }
       if (top === 'final') { final(Number(body.height), body.id).catch(() => {}); return json({}); }
       if (top === 'cancel') { finalAbort?.abort(); return json({}); }
       res.writeHead(404).end();
@@ -563,13 +697,14 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
   }
 
   readSpec();
+  resort(() => {}); // clips from before direction was tracked start out matching it
   save();
   if (S.timeline.segs.length && !fs.existsSync(at(`preview-${S.timeline.version}.mp4`))) assemble().catch(report);
   fs.watchFile(spec, { interval: 300 }, readSpec);
   let shown = agentState();
   setInterval(() => { const now = agentState(); if (now !== shown) { shown = now; push('state', view()); } }, 5000).unref();
 
-  fs.writeFileSync(at('server.json'), JSON.stringify({ port, pid: process.pid }));
+  fs.writeFileSync(at('server.json'), JSON.stringify({ port, pid: process.pid, code: CODE }));
   const link = `http://127.0.0.1:${port}`;
   console.log(`videospec is running at ${link}\nSpec: ${spec}`);
   if (browser) {

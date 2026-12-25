@@ -18,6 +18,7 @@ The tool is `node "${CLAUDE_SKILL_DIR}/videospec.mjs"`, written `videospec` belo
 2. In the background: `videospec open path/to/spec.md`. It starts the UI and opens the browser (`--no-browser` if you will show the URL in a browser pane yourself). Set `--size` and `--fps` if the spec implies them, such as a vertical video.
 3. In the background: `videospec wait`. It exits when the human sends something, and what it prints is what they sent. **Always have exactly one running.** When it exits, start the next one before doing anything else, so prompts can reach you at any time.
 4. `videospec status` for the ids. If parts are already built, only build what is missing or out of date.
+5. Sort it. Specs come in any shape, and often some of it is not filmed but says something about the video: an overview, a style, a setting, sound. Mark those sections before building: `videospec direction <id> <id>...`. Direction applies to the part it sits in and everything inside that. Do this again when a spec edit adds sections. If the human says you sorted something wrong, `direction off <id>`.
 
 If you cannot run things in the background, open the server in another terminal and run `wait` whenever you have nothing left to build.
 
@@ -39,15 +40,31 @@ The command is kept. The full quality render runs the same command again at the 
 
 Pick the level to render at yourself. One clip covers its part and everything inside it, and clips are joined with straight cuts in spec order, so anything that has to flow without a cut belongs in one clip. If a clip covers several smaller parts, say when each starts with `--mark child=seconds`, so the human can jump to them.
 
-`videospec render all` runs every kept command again, for when a shared asset changed. `videospec use <id> <file>` takes a finished file instead of a command, for footage or a generator that cannot repeat itself. `videospec audio <file>` lays one soundtrack under the whole video.
+`videospec render all` runs every kept command again, for when a shared asset changed. `videospec use <id> <file>` takes a finished file instead of a command, for footage or a generator that cannot repeat itself.
+
+A clip goes out of date when its words change, or the direction above it does. Render again what the change really affects, and `videospec ok <id>...` what is still right as it is.
 
 Do not stop after one part to ask if it is good. Build the whole spec, then keep `wait` running.
 
+## Sound
+
+If the spec asks for sound, or the video is clearly poorer without it, make it. Order matters:
+
+1. **Voice first.** Make the lines, then time the picture to them.
+2. **Effects with the picture.** You animated it, so you know the moment everything happens. Put them in the clip's own sound.
+3. **Music and ambience last**, once the cut has settled, at the length of the part they play under. If the spec wants the picture cut to the music, make the music first.
+
+`videospec audio <id> <file>` lays a sound under a part, at any level, across the cuts inside it (`audio <file>` is the whole video). On a line of direction such as "Music: slow piano" it plays under whatever that line applies to, and the human can then prompt on that line. One sound per part: mix layers into one file yourself. When a later change to the cut makes a sound the wrong length, `status` says it is out of date.
+
+You cannot hear it. Read the loudness, the length and the waveform picture that `audio` and `render` print, and check that effects land where they should. Keep music well under voice and effects. Taste is the human's: for music, make two or three real alternatives and pass them all, `audio <id> a.wav b.wav c.wav`. They pick in the UI, and `status` says which.
+
+Simple sounds can be code. For the rest use a generator, such as Kokoro for voice, MOSS-SoundEffect for effects and ACE Music v1 Flash or ACE-Step 1.5 for music. Read the licence of the weights, and tell the human about any limit on how they can use the result.
+
 ## Tools
 
-Use whatever suits the spec: Blender, three.js, raw shaders, SVG, Manim, ffmpeg, a video model. Check what is installed before choosing.
+Use whatever suits the spec: Blender, three.js, raw shaders, SVG, Manim, ffmpeg, a video model. Check what is installed before choosing. If something that is not installed would make the video clearly better, say what, why and how big it is, and ask once before installing it. Build what does not depend on the answer meanwhile.
 
-`capture.mjs`, beside this file, turns any web page into frame-exact video using the Chrome or Edge already installed. The page sets `window.duration` (seconds) and `window.renderAt = (t) => canvas`. Any extra flag reaches the page in its URL query, so one page can hold every part:
+`capture.mjs`, beside this file, turns any web page into frame-exact video using the Chrome or Edge already installed. The page sets `window.duration` (seconds) and `window.renderAt = (t) => canvas`. For sound on the same clock, it can also set `window.renderSound = (audio) => {}` and build it on that `OfflineAudioContext`, from oscillators or from samples it fetches and decodes. Any extra flag reaches the page in its URL query, so one page can hold every part:
 
     videospec render <id> -- node "${CLAUDE_SKILL_DIR}/capture.mjs" scene.html --scene storm --out {out} --width {width} --height {height} --fps {fps} --quality {quality}
 

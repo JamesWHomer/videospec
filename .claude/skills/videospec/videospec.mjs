@@ -3,20 +3,23 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import { serve, dataDir } from './server.mjs';
+import { serve, dataDir, CODE } from './server.mjs';
 
 const HELP = `videospec: build a video from a markdown spec
 
   open <spec.md>                  start the review UI and keep it running (run this in the background)
        [--size 1920x1080] [--fps 24] [--preview 480] [--jobs 4] [--port 4747] [--no-browser]
   status                          the tree with ids, what is built, what is out of date, open prompts
+  direction <id>...               these say something about the video and are not filmed (undo: direction off <id>...)
   building <id> ["what"]          show in the UI that you are working on a part
   render <id> [--mark child=sec]... -- <command with {out} {width} {height} {fps} {quality}>
                                   run the command, add the clip to the video, keep the command for later
   render <id> | render all        run the kept command again
   use <id> <file>                 use an existing video file as the clip
   drop <id>                       remove a part's clip
-  audio <file> | audio none       one soundtrack under the whole video
+  audio [id] <file> [take]...     lay a sound under a part, or the whole video; more files are takes to choose from
+  audio [id] none                 take it away again
+  ok <id>... | ok all             still right as it is, though the spec, its direction or the cut changed
   wait                            block until the human sends something, then print it
   sync [prompt]                   mark the spec as read; with a prompt id, record your spec edit on it
   done <prompt> "what changed"    close a prompt
@@ -42,7 +45,8 @@ for (let i = 0; i < own.length; i++) {
 const name = args.shift();
 
 const fail = (message) => { console.error(message); process.exit(1); };
-const portOf = (spec) => { try { return JSON.parse(fs.readFileSync(path.join(dataDir(spec), 'server.json'), 'utf8')).port; } catch { return null; } };
+const infoOf = (spec) => { try { return JSON.parse(fs.readFileSync(path.join(dataDir(spec), 'server.json'), 'utf8')); } catch { return null; } };
+const portOf = (spec) => infoOf(spec)?.port;
 
 function send(port, body) {
   return new Promise((resolve, reject) => {
@@ -79,10 +83,18 @@ if (!name || name === 'help' || flags.help) {
 } else if (name === 'open') {
   const spec = path.resolve(args[0] ?? flags.spec ?? 'spec.md');
   if (!fs.existsSync(spec)) fail(`No spec at ${spec}`);
-  const running = portOf(spec);
-  const pong = running && (await send(running, { name: 'ping' }).catch(() => null));
-  if (pong?.text === spec) console.log(`Already open: http://127.0.0.1:${running}`);
-  else await serve({ spec, ...flags }).catch((e) => fail(e.message));
+  const info = infoOf(spec);
+  const answers = async () => info && (await send(info.port, { name: 'ping' }).catch(() => null))?.text === spec;
+  const running = await answers();
+  if (running && info.code === CODE) console.log(`Already open: http://127.0.0.1:${info.port}`);
+  else {
+    if (running) { // left over from an older version of this tool: take its place, on the same address
+      try { process.kill(info.pid); } catch { /* just gone */ }
+      for (let i = 0; i < 50 && (await answers()); i++) await new Promise((r) => setTimeout(r, 100));
+      flags.port ??= info.port;
+    }
+    await serve({ spec, ...flags }).catch((e) => fail(e.message));
+  }
 } else {
   const port = await findPort();
   if (!port) fail('No open spec found from this folder. Start one with: open <spec.md>, or say which with -s <spec.md>.');

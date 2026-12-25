@@ -67,8 +67,7 @@ export function parse(markdown, fallbackTitle = 'Video') {
   }
   // Bullets sitting beside sub-headings describe the parent; they are not parts of their own.
   walk(tree, (n) => {
-    if (n.children.some((c) => c.kind === 'heading'))
-      for (const c of n.children) if (c.kind === 'item') walk(c, (d) => { d.detail = true; });
+    if (n.children.some((c) => c.kind === 'heading')) for (const c of n.children) if (c.kind === 'item') c.direction = true;
   });
   return tree;
 }

@@ -83,6 +83,20 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(260p
 .part .fact.bad { color: var(--broken); }
 .part.no-thumb { grid-template-columns: minmax(0, 1fr) auto; }
 .part.no-thumb .thumb { display: none; }
+.about { padding: 8px 4px 2px calc(6px + var(--depth) * 14px); font-size: 12px; color: var(--quiet); }
+.part.direction { padding-top: 3px; padding-bottom: 3px; }
+.part.direction .name { font-weight: 400; color: var(--text); }
+.part.direction .body { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 12px; color: var(--quiet); }
+.part.first { margin-top: 12px; }
+.part.first .guide { top: -12px; }
+.sound { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; margin-top: 2px; font-size: 12px; color: var(--quiet); }
+.sound[hidden] { display: none; }
+.sound svg { width: 14px; height: 14px; }
+.sound .file, .sound .why { overflow-wrap: anywhere; min-width: 0; }
+.takes { display: inline-flex; border-radius: 5px; background: var(--raised); }
+.takes button { min-height: 24px; min-width: 24px; padding: 0 7px; border-radius: 5px; background: none; color: var(--quiet); font-size: 12px; }
+.part.playing .takes { background: var(--well); }
+.takes button[aria-checked="true"] { background: var(--raised-more); color: var(--text); font-weight: 600; }
 .part .ask { min-height: 26px; padding: 4px 6px; background: none; color: var(--quiet); display: flex; align-items: center; gap: 4px; }
 .part .ask:hover { background: var(--raised-more); color: var(--pencil); }
 .part .ask b { font-weight: 600; font-size: 12px; color: var(--pencil); }
