@@ -157,4 +157,15 @@ test('a page can make its own sound, on the frame it happens', async (t) => {
     execFileSync(process.execPath, [path.join(SKILL, 'capture.mjs'), 'page.html', '--out', png, '--width', '320', '--height', '180', '--fps', '25', '--frame', String(frame)], { cwd: dir });
     assert.equal(ff('-i', png, '-vf', 'scale=1:1', '-pix_fmt', 'gray', '-f', 'rawvideo', '-')[0] > 200, bright);
   }
+
+  // The app asks our renderer for just the frame, even when the kept command does not mention it.
+  await cli('render', 'makes-tea', '--', process.execPath, path.join(SKILL, 'capture.mjs'), 'page.html', '--out', '{out}', '--width', '{width}', '--height', '{height}', '--fps', '{fps}', '--quality', '{quality}');
+  await settle();
+  const { port } = info();
+  await fetch(`http://127.0.0.1:${port}/frame`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ height: 360, clip: 'makes-tea', local: 20 }) });
+  let final;
+  for (let i = 0; i < 100 && !(final && final.state !== 'rendering'); i++) { await settle(100); final = JSON.parse(fs.readFileSync(path.join(data, 'state.json'), 'utf8')).final; }
+  assert.equal(final.state, 'done', final.error);
+  assert.equal(final.whole, undefined);
+  assert.ok(ff('-i', final.path, '-vf', 'scale=1:1', '-pix_fmt', 'gray', '-f', 'rawvideo', '-')[0] > 200);
 });

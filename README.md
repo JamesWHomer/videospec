@@ -64,7 +64,7 @@ Headings then nested lists is a good default, but one sentence is a valid spec. 
 - **Prompts**: aimed at the exact frame by default. Click a higher level above the text box to widen it. Save them up and *Send all*, or *Send now*.
 - **Spec edits**: edit the file in any editor. The change shows up beside your prompts, and goes to the agent when you send it.
 - **Render**: full quality at the size you pick, for the whole video or one part. It repeats the commands the agent used, so it does not need the agent.
-- **Render frame**: the frame you are on at full quality, shown in place and saved. It takes seconds if the part's command can make a single frame, and otherwise as long as the whole part.
+- **Render frame**: the frame you are on at full quality. It takes the place of the preview, now and whenever you come back to that frame, and is saved too. It is quick when the part's command can make a single frame. If not, the whole part has to render, and the app says so.
 - **Settings**: preview quality, full quality, and how many parts render at once.
 
 | Key | |

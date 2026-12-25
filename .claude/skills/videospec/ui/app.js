@@ -449,21 +449,34 @@ $('render-dialog').onclose = () => {
   $('render-dialog').returnValue = '';
 };
 function drawFinal() {
-  const f = V.final;
+  const f = V.final, percent = f && `${Math.round(f.progress * 100)}%`;
   $('open-render').disabled = $('render-frame').disabled = f?.state === 'rendering';
-  $('final').replaceChildren(...(!f ? [] : f.state === 'rendering' ? [el('span', { textContent: `Rendering ${f.frame ? `${f.title.toLowerCase()} at ` : ''}${f.height}p, ${Math.round(f.progress * 100)}%` }), el('button', { className: 'bare', textContent: 'Cancel', onclick: () => post('/cancel') })]
-    : f.state === 'done' ? [el('a', { href: `/renders/${encodeURIComponent(f.file)}?${f.stamp}`, target: '_blank', textContent: `Open ${f.file}`, title: f.path })]
-    : [el('span', { className: 'bad', textContent: `Render failed: ${f.error}`, title: f.error })]));
-  drawSharp();
+  seen ??= new Set([f?.stamp]); // one from before this page opened is no news
+  const cancel = () => el('button', { className: 'bare', textContent: 'Cancel', onclick: () => post('/cancel') });
+  const at = f?.frame && T.segs.find((s) => s.id === f.frame.clip && s.ver === f.frame.ver);
+  $('final').replaceChildren(...(!f ? [] : f.state === 'failed' ? [el('span', { className: 'bad', textContent: `Render failed: ${f.error}`, title: f.error })]
+    : f.frame ? (f.state === 'rendering' ? [...(onScreen(f.frame) ? [] : [el('span', { textContent: `Rendering ${f.title.toLowerCase()}, ${percent}` })]), cancel()]
+      : at && !seen.has(f.stamp) ? [el('button', { textContent: `Show ${f.title.toLowerCase()}`, title: `Saved as ${f.path}`, onclick: () => goto(at.start + f.frame.local) })] : [])
+    : f.state === 'rendering' ? [el('span', { textContent: `Rendering ${f.height}p, ${percent}` }), cancel()]
+    : [el('a', { href: `/renders/${encodeURIComponent(f.file)}?${f.stamp}`, target: '_blank', textContent: `Open ${f.file}`, title: f.path })]));
 }
 
-/** The full quality frame takes the place of the preview for as long as you stay on it. */
+/** A frame rendered at full quality takes the place of the preview whenever you stop on it. */
+let seen = null, wasOn = false; // the ones already shown, which need no link
+const onScreen = (f) => { const seg = !wantPlay && T.total ? segAt(frame) : null; return !!seg && seg.id === f.clip && seg.ver === f.ver && frame - seg.start === f.local; };
 function drawSharp() {
-  const f = V.final, seg = T.total && segAt(frame);
-  const here = !wantPlay && f?.state === 'done' && f.frame && seg?.id === f.frame.clip && seg.ver === f.frame.ver && frame - seg.start === f.frame.local;
-  if (here) { const src = `/renders/${encodeURIComponent(f.file)}?${f.stamp}`; if ($('sharp').getAttribute('src') !== src) $('sharp').src = src; }
-  set($('sharp'), 'hidden', !here);
+  const image = $('sharp'), f = V.final, done = V.frames?.find(onScreen), mine = !!f?.frame && onScreen(f.frame);
+  const src = done ? `/renders/${encodeURIComponent(done.file)}?${done.stamp}` : null;
+  if (src && image.getAttribute('src') !== src) { image.hidden = true; image.src = src; }
+  const shown = !!src && image.complete && image.naturalWidth > 0;
+  set(image, 'hidden', !shown);
+  const busy = mine && f.state === 'rendering', percent = busy && f.progress ? `, ${Math.round(f.progress * 100)}%` : '';
+  set($('badge'), 'textContent', busy ? (f.whole ? `Rendering all ${f.whole} frames of this part to get this one${percent}` : `Rendering this frame at ${f.height}p${percent}`) : shown ? `${done.height}p` : '');
+  set($('badge'), 'hidden', !busy && !shown);
+  if (shown && seen && !seen.has(done.stamp)) { seen.add(done.stamp); drawFinal(); }
+  if (wasOn !== mine) { wasOn = mine; drawFinal(); }
 }
+$('sharp').onload = () => drawSharp();
 $('render-frame').onclick = () => { pause(); const seg = segAt(frame); if (seg) post('/frame', { height: V.full, clip: seg.id, local: frame - seg.start }); };
 
 // ------------------------------------------------------------------ settings
@@ -553,5 +566,5 @@ live.addEventListener('progress', (e) => {
   row.ui.fill.style.transform = `scaleX(${progress})`;
   fact(row.ui.fact, p);
 });
-live.addEventListener('final', (e) => { V.final = JSON.parse(e.data); drawFinal(); });
+live.addEventListener('final', (e) => { V.final = JSON.parse(e.data); drawFinal(); drawSharp(); });
 live.onerror = () => { $('agent').textContent = 'Lost the videospec server. Reconnecting.'; $('agent').dataset.state = 'away'; };

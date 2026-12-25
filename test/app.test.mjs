@@ -123,6 +123,7 @@ test('one frame at full quality is that exact frame, from any command', async ()
   const whole = await rendered();
   assert.equal(whole.state, 'done', whole.error);
   assert.equal(whole.file, `tall film-frame-${state().timeline.segs.find((s) => s.id === 'middle').start + 17}-720p.png`);
+  assert.equal(whole.whole, 30); // and the human is told why it is slow
   const [picture] = probe(whole.path);
   assert.deepEqual([picture.width, picture.height], [720, 1280]);
   near(grey(whole.path, 0), 40 + 17 * 4);
@@ -136,6 +137,8 @@ test('one frame at full quality is that exact frame, from any command', async ()
   await web('/frame', { height: 360, clip: 'end', local: 3 });
   const alone = await rendered();
   assert.equal(alone.state, 'done', alone.error);
+  assert.equal(alone.whole, undefined);
+  assert.deepEqual(state().frames.map((f) => [f.clip, f.local, f.height]), [['middle', 17, 720], ['end', 3, 360]]); // both stay to come back to
   near(grey(alone.path, 0), 203);
   assert.equal((await web('/frame', { height: 360, clip: 'end', local: 999 })).status, 400);
 });

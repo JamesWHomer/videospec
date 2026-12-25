@@ -34,7 +34,7 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
   const S = {
     size: [1920, 1080], fps: 24, preview: 480, full: null, jobs: Math.max(2, Math.min(6, Math.floor(os.cpus().length / 4))), n: 0,
     tree: null, read: null, clips: {}, direction: {}, sounds: {}, laid: '[]', notes: {}, errors: {}, prompts: [],
-    timeline: { version: 0, segs: [], total: 0, audio: false }, final: null, specSent: false,
+    timeline: { version: 0, segs: [], total: 0, audio: false }, final: null, frames: [], specSent: false,
   };
   try { Object.assign(S, JSON.parse(fs.readFileSync(at('state.json'), 'utf8'))); } catch { /* first run */ }
   if (flags.size) S.size = flags.size.split('x').map(Number);
@@ -235,8 +235,10 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     try { return await fn(); } finally { slots.busy--; fillSlots(); }
   }
 
+  /** Our own page renderer can always make one frame alone, whether or not the command says so. */
+  const withFrame = (c) => (Array.isArray(c) && c.some((a) => /(^|[\\/])capture\.mjs$/.test(a)) && !c.includes('--frame') ? [...c, '--frame', '{frame}'] : c);
   /** Can this part's command make one frame alone? */
-  const oneFrame = (clip) => !clip.file && JSON.stringify(clip.command).includes('{frame}');
+  const oneFrame = (clip) => !clip.file && JSON.stringify(withFrame(clip.command)).includes('{frame}');
   /** Run a part's kept command at some size, for all of it or one frame. Returns the file it made. */
   async function produce(clip, id, { size, quality, tag, signal, onProgress, frame = 'all' }) {
     if (clip.file) return clip.file;
@@ -244,7 +246,8 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     const values = { out, ...size, quality, frame };
     const fill = (s) => s.replace(/\{(out|width|height|fps|quality|frame)\}/g, (_, k) => values[k]);
     fs.rmSync(out, { force: true });
-    await run(Array.isArray(clip.command) ? clip.command.map(fill) : fill(clip.command), {
+    const command = withFrame(clip.command);
+    await run(Array.isArray(command) ? command.map(fill) : fill(command), {
       cwd: clip.cwd, signal,
       onText: (s) => { // "12/96" or "40%" anywhere in the output is progress
         const m = [...s.matchAll(/(\d+)\s*\/\s*(\d+)|(\d+(?:\.\d+)?)\s*%/g)].pop();
@@ -289,7 +292,7 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
       walk(node, (n) => { delete S.notes[n.id]; delete S.errors[n.id]; if (n !== node) delete S.clips[n.id]; });
       jobs.delete(id);
       await assemble();
-      return `${id}: ${made.frames} frames, ${seconds(made.frames)}s, now in the video.\nLook at it: ${base}.jpg (frames ${picks.join(', ')})\n${heard ? `Its sound: ${loud(heard)}: ${base}.sound.jpg\n` : ''}Clip: ${base}.mp4`;
+      return `${id}: ${made.frames} frames, ${seconds(made.frames)}s, now in the video.\nLook at it: ${base}.jpg (frames ${picks.join(', ')})\n${heard ? `Its sound: ${loud(heard)}: ${base}.sound.jpg\n` : ''}Clip: ${base}.mp4${how.file || oneFrame(how) ? '' : '\nThis command cannot make one frame alone, so one full quality frame means rendering the whole part. Give it {frame} if you can.'}`;
     } catch (e) {
       if (jobs.get(id) === job) { jobs.delete(id); if (!signal.aborted) S.errors[id] = e.message; }
       changed();
@@ -337,7 +340,7 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     if (!seg || !clip || !(Number.isInteger(local) && local >= 0 && local < seg.frames)) throw new Problem('That frame is not in the video any more.');
     const abort = (finalAbort = new AbortController()), signal = abort.signal, n = seg.start + local;
     const file = `${path.basename(spec, path.extname(spec))}-frame-${n}-${height}p.png`;
-    const job = (S.final = { state: 'rendering', progress: 0, height, title: `Frame ${n}`, file, frame: { clip: id, ver: seg.ver, local } });
+    const job = (S.final = { state: 'rendering', progress: 0, height, title: `Frame ${n}`, file, frame: { clip: id, ver: seg.ver, local }, ...(clip.file || oneFrame(clip) ? {} : { whole: seg.frames }) });
     changed();
     let last = 0;
     return (async () => {
@@ -350,6 +353,8 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
           await picture(made, alone ? 0 : local, out, { ...size, signal });
         }, true); // someone is waiting for it
         Object.assign(job, { state: 'done', progress: 1, path: out, stamp: Date.now() });
+        const { segs } = S.timeline, same = (f) => f.file === file || (f.clip === id && f.ver === seg.ver && f.local === local);
+        S.frames = [...S.frames.filter((f) => !same(f) && segs.some((s) => s.id === f.clip && s.ver === f.ver)), { ...job.frame, height, file, stamp: job.stamp }];
         return `Rendered ${out}`;
       } catch (e) {
         if (signal.aborted) { S.final = null; return 'Full quality render cancelled.'; }
@@ -520,7 +525,7 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     return {
       title: S.tree.text, spec: path.basename(spec), fps: S.fps, size: S.size, preview: S.preview, full: S.full ?? Math.min(...S.size), jobs: S.jobs, timeline, parts,
       prompts: S.prompts.map((p) => ({ ...p, still: p.frame ? `/still/${p.id}.png` : null })),
-      specEdits: unread(), specSent: S.specSent, agent: agentState(), final: S.final,
+      specEdits: unread(), specSent: S.specSent, agent: agentState(), final: S.final, frames: S.frames,
     };
   }
 
