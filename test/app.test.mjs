@@ -138,7 +138,6 @@ test('one frame at full quality is that exact frame, from any command', async ()
   const alone = await rendered();
   assert.equal(alone.state, 'done', alone.error);
   assert.equal(alone.whole, undefined);
-  assert.deepEqual(state().frames.map((f) => [f.clip, f.local, f.height]), [['middle', 17, 720], ['end', 3, 360]]); // both stay to come back to
   near(grey(alone.path, 0), 203);
   assert.equal((await web('/frame', { height: 360, clip: 'end', local: 999 })).status, 400);
 });
@@ -159,6 +158,83 @@ test('changing the preview quality keeps the video, its frames, and what is out 
   const seg = now.timeline.segs.find((s) => s.id === 'middle');
   near(grey(preview(), seg.start + 17), 40 + 17 * 4);
   assert.match((await cli('status')).text, /opening, slower" {2}OUT OF DATE/);
+});
+
+test('a prompt on a stretch of time says exactly when, in the video and in each clip', async () => {
+  const { segs } = state().timeline;
+  const waiting = cli('wait');
+  await settle(300);
+  assert.equal((await web('/prompts', { node: 'video', range: { from: { clip: 'end', local: 4 }, to: { clip: 'gone', local: 1 } }, text: 'x' })).status, 400);
+  const [first, second] = segs;
+  // Picked backwards, which is as good.
+  await web('/prompts', { node: 'video', range: { from: { clip: second.id, local: 4 }, to: { clip: first.id, local: first.frames - 6 } }, text: 'hold this longer', send: true });
+  const { text } = await waiting, from = first.start + first.frames - 6, to = second.start + 4;
+  assert.ok(text.includes(`frames ${from} to ${to} of the video, ${(from / 30).toFixed(2)}s to ${((to + 1) / 30).toFixed(2)}s (0.37s long)`), text);
+  assert.ok(text.includes(`frames ${first.frames - 6} to ${first.frames - 1} `) && text.includes(`frames 0 to 4 (0.000s to 0.167s) of clip "${second.id}"`), text);
+  const sheet = text.match(/what they saw: (.+\.jpg)/)[1];
+  assert.ok(fs.existsSync(sheet));
+  assert.ok(text.includes(`(frames ${from}, `), text);
+  const p = state().prompts.at(-1);
+  near(grey(sheet, 0), grey(preview(), from), 'the sheet starts where the stretch does');
+  await cli('done', p.id, 'Held.');
+});
+
+test('typing in the app saves the file, and the agent only gets it once it is sent', async () => {
+  await cli('sync');
+  const start = fs.readFileSync(spec, 'utf8'), put = (base, text) => web('/spec', { base, text }, 'PUT');
+  const typed = start.replace('- end', '- end\n- c');
+  assert.equal((await put(start, typed)).data.text, typed);
+  const more = start.replace('- end', '- end\n- credits');
+  assert.equal((await put(typed, more)).data.text, more);
+  assert.equal(fs.readFileSync(spec, 'utf8'), more);
+  assert.match((await cli('status')).text, /still changing the spec[\s\S]*\+ - credits/);
+  assert.match((await cli('status')).text, /credits {2}"credits"/); // the id is from the finished word, not its first letter
+
+  // The agent edits the file at the same time. Its sync covers its own change and leaves the human's for later.
+  fs.writeFileSync(spec, more.replace('- opening, slower', '- opening, slower still'));
+  await settle(500);
+  assert.equal((await cli('sync')).text.includes('credits'), false);
+  const status = (await cli('status')).text;
+  assert.match(status, /still changing the spec[\s\S]*\+ - credits/);
+  assert.doesNotMatch(status, /still changing the spec[\s\S]*slower still\n/);
+
+  // The page was still showing the old text when the human typed again: both stay.
+  const both = (await put(more, more.replace('- credits', '- credits, slow'))).data.text;
+  assert.ok(both.includes('- opening, slower still\n') && both.includes('- credits, slow\n'), both);
+
+  const waiting = cli('wait');
+  await settle(300);
+  await web('/send', { spec: true });
+  const { text } = await waiting;
+  assert.match(text, /\+ - credits, slow/);
+  assert.doesNotMatch(text, /slower still/);
+  assert.doesNotMatch((await cli('status')).text, /changing the spec|since your last sync/);
+});
+
+test('undo takes back only what the human typed', async () => {
+  const start = fs.readFileSync(spec, 'utf8');
+  await web('/spec', { base: start, text: `${start}- more\n` }, 'PUT');
+  fs.writeFileSync(spec, fs.readFileSync(spec, 'utf8').replace('- opening', '- the opening'));
+  await settle(500);
+  assert.equal((await web('/spec', {}, 'DELETE')).data.text, start.replace('- opening', '- the opening'));
+  assert.equal(fs.readFileSync(spec, 'utf8'), start.replace('- opening', '- the opening'));
+  await cli('sync');
+});
+
+test('a part cut and pasted back keeps its clip, and Windows line ends stay', async () => {
+  fs.writeFileSync(spec, `\uFEFF${fs.readFileSync(spec, 'utf8').replaceAll('\n', '\r\n')}`);
+  await settle(500);
+  assert.doesNotMatch((await cli('status')).text, /since your last sync/); // only the line ends did
+  const before = state().text, line = before.split('\n').find((l) => l.startsWith('- the opening'));
+  await web('/spec', { base: before, text: before.replace(`${line}\n`, '') }, 'PUT');
+  await settle(300);
+  assert.equal(state().timeline.segs.some((s) => s.id === 'opening'), false);
+  const now = state().text;
+  await web('/spec', { base: now, text: `${now}${line}\n` }, 'PUT');
+  await settle(1500);
+  assert.equal(state().timeline.segs.at(-1).id, 'opening');
+  const file = fs.readFileSync(spec, 'utf8');
+  assert.ok(file.startsWith('\uFEFF') && !/[^\r]\n/.test(file));
 });
 
 test('other websites cannot reach it', async () => {

@@ -13,69 +13,77 @@
   <h1 id="title"></h1>
   <p id="agent" role="status"></p>
   <div id="final" role="status"></div>
-  <button id="open-settings" class="icon" aria-label="Settings" title="Settings" hidden><svg viewBox="0 0 16 16"><path d="M2 4.500h6M12 4.500h2M2 11.500h2M8 11.500h6"/><circle cx="10" cy="4.500" r="1.800"/><circle cx="6" cy="11.500" r="1.800"/></svg></button>
+  <button id="open-settings" class="icon" aria-label="Settings" title="Settings" hidden><svg viewBox="0 0 16 16"><path d="M2 4.5h6M12 4.5h2M2 11.5h2M8 11.5h6"/><circle cx="10" cy="4.5" r="1.8"/><circle cx="6" cy="11.5" r="1.8"/></svg></button>
   <button id="render-frame" title="Render this frame at full quality" hidden>Render frame</button>
-  <button id="open-render" class="solid">Render</button>
+  <button id="open-render">Render</button>
+  <button id="open-spec" class="icon" aria-controls="spec" aria-label="Spec" title="Show or hide the spec (Ctrl + B)"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M9.5 3v10"/><path class="fill" d="M9.5 3h3a1.5 1.5 0 011.5 1.5v7a1.5 1.5 0 01-1.5 1.5h-3z"/></svg><b id="unsent" hidden></b></button>
 </header>
 
 <main>
-  <section id="tree" aria-label="Spec">
-    <ol id="parts"></ol>
-  </section>
-
   <section id="stage" aria-label="Preview">
     <div id="viewer">
       <div id="screen">
         <video playsinline preload="auto"></video>
         <video playsinline preload="auto"></video>
-        <img id="sharp" alt="" hidden>
-        <p id="badge" role="status" hidden></p>
         <div id="box" hidden></div>
         <p id="empty" hidden></p>
       </div>
     </div>
-
-    <div id="strip" tabindex="0" role="slider" aria-label="Position in the video" aria-valuemin="0">
-      <div id="film"></div>
-      <div id="marks"></div>
-      <div id="head"></div>
-    </div>
-
-    <div id="transport">
-      <div class="keys">
-        <button id="prev-part" aria-label="Previous part" title="Previous part"><svg viewBox="0 0 16 16"><path d="M3 3v10M13 3.5v9L6 8z"/></svg></button>
-        <button id="back" aria-label="Back one frame" title="Back one frame (←)"><svg viewBox="0 0 16 16"><path d="M10.5 3.5L6 8l4.500 4.500"/></svg></button>
-        <button id="play" aria-label="Play" title="Play or pause (space)"><svg viewBox="0 0 16 16"><path class="is-play" d="M4.500 3v10l8-5z"/><path class="is-pause" d="M5 3v10M11 3v10"/></svg></button>
-        <button id="forward" aria-label="Forward one frame" title="Forward one frame (→)"><svg viewBox="0 0 16 16"><path d="M5.500 3.500L10 8l-4.500 4.500"/></svg></button>
-        <button id="next-part" aria-label="Next part" title="Next part"><svg viewBox="0 0 16 16"><path d="M13 3v10M3 3.500v9L10 8z"/></svg></button>
-      </div>
-      <label class="frame">Frame <input id="frame" inputmode="numeric" autocomplete="off" aria-label="Go to frame"> <span id="total"></span></label>
-      <span id="clock"></span>
-      <div id="speeds" role="radiogroup" aria-label="Speed"></div>
-      <button id="sound" aria-label="Mute" title="Sound" hidden><svg viewBox="0 0 16 16"><path d="M2.500 6v4h2.500l3.500 3V3L5 6z"/><path class="waves" d="M11 5.500q2 2.500 0 5M13 3.800q3.200 4.200 0 8.400"/></svg></button>
-    </div>
-
-    <form id="composer">
-      <div id="target" role="radiogroup" aria-label="What this prompt is about"></div>
-      <textarea id="words" rows="2" aria-label="Prompt" placeholder="What should change?"></textarea>
-      <div class="row">
-        <p id="hint"></p>
-        <button type="submit" id="save" title="Save (Enter)">Save</button>
-        <button type="button" id="send" class="mine" title="Send now (Ctrl + Enter)">Send now</button>
-      </div>
-    </form>
   </section>
 
-  <section id="prompts" aria-labelledby="prompts-title">
-    <div class="bar">
-      <h2 id="prompts-title">Prompts</h2>
-      <button id="send-all" class="mine" hidden></button>
+  <section id="spec" aria-label="Spec">
+    <div id="edge" role="separator" aria-orientation="vertical" aria-label="Width of the spec"></div>
+    <div id="page">
+      <div id="pad" contenteditable="plaintext-only" role="textbox" aria-multiline="true" aria-label="The spec, as markdown" spellcheck="false"></div>
+      <button id="ask" class="mine" title="Ask the agent about this line" aria-label="Ask the agent about this line" hidden></button>
     </div>
-    <div id="spec-edits" hidden></div>
-    <ol id="cards"></ol>
-    <p id="no-prompts">Pause on any frame, or pick a part of the spec, and say what should change. Saved prompts wait here until you send them.</p>
+    <div id="outbox" role="status" hidden>
+      <span id="outbox-what"></span>
+      <button id="undo-edits" class="bare" title="Put the spec back to what the agent last read">Undo edits</button>
+      <button id="send-all" class="mine" title="Send everything that is waiting">Send</button>
+    </div>
   </section>
 </main>
+
+<footer>
+  <div id="strip" tabindex="0" role="slider" aria-label="Position in the video" aria-valuemin="0">
+    <div id="track">
+      <div id="reel">
+        <div id="ruler" aria-hidden="true"></div>
+        <div id="film"></div>
+        <div id="marks"></div>
+        <div id="range" hidden></div>
+      </div>
+      <div id="parts"></div>
+      <div id="head" hidden></div>
+    </div>
+  </div>
+
+  <div id="desk">
+    <div class="keys">
+      <button id="prev-part" aria-label="Previous part" title="Previous part"><svg viewBox="0 0 16 16"><path d="M3 3v10M13 3.5v9L6 8z"/></svg></button>
+      <button id="back" aria-label="Back one frame" title="Back one frame (←)"><svg viewBox="0 0 16 16"><path d="M10.5 3.5L6 8l4.5 4.5"/></svg></button>
+      <button id="play" aria-label="Play" title="Play or pause (space)"><svg viewBox="0 0 16 16"><path class="is-play" d="M4.5 3v10l8-5z"/><path class="is-pause" d="M5 3v10M11 3v10"/></svg></button>
+      <button id="forward" aria-label="Forward one frame" title="Forward one frame (→)"><svg viewBox="0 0 16 16"><path d="M5.5 3.5L10 8l-4.5 4.5"/></svg></button>
+      <button id="next-part" aria-label="Next part" title="Next part"><svg viewBox="0 0 16 16"><path d="M13 3v10M3 3.5v9L10 8z"/></svg></button>
+    </div>
+    <label class="frame">Frame <input id="frame" inputmode="numeric" autocomplete="off" aria-label="Go to frame"> <span id="total"></span></label>
+    <form id="composer">
+      <div id="target"></div>
+      <textarea id="words" rows="1" aria-label="Prompt"></textarea>
+      <button type="submit" id="save" title="Save it for later (Enter)">Save</button>
+      <button type="button" id="send" class="mine" title="Send now (Ctrl + Enter)">Send now</button>
+    </form>
+    <div id="speeds" role="radiogroup" aria-label="Speed"></div>
+    <button id="sound" aria-label="Mute" title="Sound" hidden><svg viewBox="0 0 16 16"><path d="M2.5 6v4h2.5l3.5 3V3L5 6z"/><path class="waves" d="M11 5.5q2 2.5 0 5M13 3.8q3.2 4.2 0 8.4"/></svg></button>
+    <div id="zoom" role="group" aria-label="Timeline">
+      <button id="zoom-out" aria-label="Zoom out" title="Zoom out (Ctrl + scroll, or −)"><svg viewBox="0 0 16 16"><path d="M3.5 8h9"/></svg></button>
+      <button id="zoom-in" aria-label="Zoom in" title="Zoom in (Ctrl + scroll, or +)"><svg viewBox="0 0 16 16"><path d="M3.5 8h9M8 3.5v9"/></svg></button>
+      <button id="fit" title="The whole video at once">Fit</button>
+      <button id="fold-all" hidden></button>
+    </div>
+  </div>
+</footer>
 
 <dialog id="render-dialog" aria-labelledby="render-title">
   <form method="dialog">
@@ -90,6 +98,21 @@
   </form>
 </dialog>
 
+<dialog id="render-view" aria-labelledby="render-name">
+  <div class="top">
+    <div><h2 id="render-name"></h2><p id="render-file"></p></div>
+    <button id="render-cancel">Cancel render</button>
+    <button id="render-close" class="icon" aria-label="Close" title="Close (Esc)"><svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+  </div>
+  <div id="render-stage">
+    <canvas id="render-before"></canvas>
+    <img id="render-image" alt="" hidden>
+    <video id="render-video" controls playsinline hidden></video>
+    <p id="render-wait" role="status"></p>
+    <i id="render-bar"></i>
+  </div>
+</dialog>
+
 <dialog id="settings" aria-labelledby="settings-title">
   <form method="dialog">
     <h2 id="settings-title">Settings</h2>
@@ -100,8 +123,11 @@
     <div><h3>Keys</h3><dl>
       <dt>Space</dt><dd>Play or pause</dd>
       <dt>← →</dt><dd>One frame, or ten with Shift</dd>
+      <dt>Shift + click</dt><dd>On the timeline: from here to there</dd>
+      <dt>Ctrl + scroll</dt><dd>Zoom the timeline, or + and −</dd>
       <dt>Enter</dt><dd>Save the prompt</dd>
-      <dt>Ctrl + Enter</dt><dd>Send it now</dd>
+      <dt>Ctrl + Enter</dt><dd>Send the prompt, or your spec edits, now</dd>
+      <dt>Ctrl + B</dt><dd>Show or hide the spec</dd>
     </dl></div>
     <div class="row">
       <button value="cancel">Cancel</button>

@@ -90,8 +90,12 @@ function likeness(a, b) {
   return (2 * [...x].filter((w) => y.has(w)).length) / (x.size + y.size);
 }
 
-/** Give the new tree the ids of the old one: same wording, then similar wording, then same place. */
-export function adopt(next, prev) {
+/**
+ * Give the new tree the ids of the old one: same wording, then similar wording, then same place.
+ * `loose(id)` says an id is not in use yet, so it can still follow the words as they are typed.
+ * `gone` has the ids of parts that were taken out, by their wording, for when they are put back.
+ */
+export function adopt(next, prev, { loose = () => false, gone = {} } = {}) {
   const was = new Map();
   const taken = new Set();
   const pair = (n, p) => { was.set(n, p); taken.add(p); };
@@ -130,38 +134,14 @@ export function adopt(next, prev) {
   }
 
   const ids = new Set(['all', 'video']);
-  walk(next, (n) => { if (was.has(n)) { n.id = was.get(n).id; ids.add(n.id); } });
+  walk(next, (n) => { const id = was.get(n)?.id; if (id && !loose(id)) ids.add((n.id = id)); });
   next.id = 'video';
   walk(next, (n) => {
     if (n.id) return;
-    const base = slug(n.text);
+    const base = Object.hasOwn(gone, n.text) ? gone[n.text] : slug(n.text);
     let id = base;
     for (let k = 2; ids.has(id); k++) id = `${base}-${k}`;
     ids.add((n.id = id));
   });
   return next;
 }
-
-/** Changed lines only: [{ sign: '-' | '+', line, text }]. */
-export function diff(before, after) {
-  const a = before.split(/\r?\n/), b = after.split(/\r?\n/);
-  let start = 0;
-  while (start < a.length && start < b.length && a[start] === b[start]) start++;
-  let endA = a.length, endB = b.length;
-  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) { endA--; endB--; }
-  const n = endA - start, m = endB - start;
-  const lcs = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
-  for (let i = n - 1; i >= 0; i--)
-    for (let j = m - 1; j >= 0; j--)
-      lcs[i][j] = a[start + i] === b[start + j] ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1]);
-  const out = [];
-  let i = 0, j = 0;
-  while (i < n || j < m) {
-    if (i < n && j < m && a[start + i] === b[start + j]) { i++; j++; }
-    else if (i < n && (j >= m || lcs[i + 1][j] >= lcs[i][j + 1])) { out.push({ sign: '-', line: start + i + 1, text: a[start + i] }); i++; }
-    else { out.push({ sign: '+', line: start + j + 1, text: b[start + j] }); j++; }
-  }
-  return out.filter((d) => d.text.trim());
-}
-
-export const showDiff = (changes) => changes.map((d) => `${d.sign} ${d.text}`).join('\n');

@@ -8,13 +8,14 @@ import os from 'node:os';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
-import { parse, adopt, walk, wording, diff, showDiff } from './spec.mjs';
+import { parse, adopt, walk, wording } from './spec.mjs';
+import { diff, merge, showDiff } from './ui/lines.js';
 import { run, ingest, join, listen, still, picture, sheet, checkTools } from './media.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const UI = path.join(HERE, 'ui');
 /** Which version of this tool a server is running, so `open` can replace an older one. */
-export const CODE = createHash('sha1').update(['server.mjs', 'spec.mjs', 'media.mjs'].map((f) => fs.readFileSync(path.join(HERE, f))).join()).digest('hex').slice(0, 12);
+export const CODE = createHash('sha1').update(['server.mjs', 'spec.mjs', 'media.mjs', 'ui/lines.js'].map((f) => fs.readFileSync(path.join(HERE, f))).join()).digest('hex').slice(0, 12);
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.mp4': 'video/mp4', '.jpg': 'image/jpeg', '.png': 'image/png' };
 
 export const dataDir = (spec) => path.join(path.dirname(spec), '.videospec', path.basename(spec, path.extname(spec)));
@@ -33,8 +34,8 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
 
   const S = {
     size: [1920, 1080], fps: 24, preview: 480, full: null, jobs: Math.max(2, Math.min(6, Math.floor(os.cpus().length / 4))), n: 0,
-    tree: null, read: null, clips: {}, direction: {}, sounds: {}, laid: '[]', notes: {}, errors: {}, prompts: [],
-    timeline: { version: 0, segs: [], total: 0, audio: false }, final: null, frames: [], specSent: false,
+    tree: null, text: null, read: null, settled: null, fresh: [], gone: {}, clips: {}, direction: {}, sounds: {}, laid: '[]', notes: {}, errors: {}, prompts: [],
+    timeline: { version: 0, segs: [], total: 0, audio: false }, final: null, specSent: false,
   };
   try { Object.assign(S, JSON.parse(fs.readFileSync(at('state.json'), 'utf8'))); } catch { /* first run */ }
   if (flags.size) S.size = flags.size.split('x').map(Number);
@@ -47,12 +48,12 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
   for (const clip of Object.values(S.clips)) clip.short ??= S.preview;
   if (S.audio) S.sounds.video ??= { files: [{ file: S.audio, seconds: 1e6 }], take: 0 }; // from before sounds could go on any part
   delete S.audio;
+  delete S.frames;
 
   const jobs = new Map(); // id -> { state, progress, abort }
   const streams = new Set();
   let waiter = null;
   let lastSeen = 0;
-  let specText = '';
 
   const dims = (short) => {
     const k = short / Math.min(...S.size);
@@ -113,18 +114,59 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     for (const [id, job] of going) job.asked.under = guidance(trail(id));
   }
 
+  // S.text is the file as it is now, S.read is what the agent has read of it, and S.settled is the file
+  // without what the human typed in the app and has not sent, so that nobody else's change carries that along.
+  let ending = '\n', mark = '', parsed = false;
   function readSpec() {
     let text;
     try { text = fs.readFileSync(spec, 'utf8'); } catch { return; } // mid-save or moved: keep the last one
-    if (S.tree && text === specText) return;
-    specText = text;
-    S.tree = adopt(parse(text, path.basename(spec, path.extname(spec))), S.tree);
-    S.read ??= text;
+    mark = text.startsWith('\uFEFF') ? '\uFEFF' : '';
+    ending = text.includes('\r\n') ? '\r\n' : '\n';
+    text = text.slice(mark.length).replaceAll('\r\n', '\n');
+    if (parsed && text === S.text) return;
+    S.settled = S.settled === null ? text : merge(S.text, text, S.settled);
+    S.read = S.read === null ? text : S.read.replaceAll('\r\n', '\n');
+    take(text);
+  }
+  function take(text, typed = false) {
+    const had = new Map();
+    if (S.tree) walk(S.tree, (n) => had.set(n.id, n.text));
+    const used = (id) => [S.clips, S.sounds, S.direction, S.notes, S.errors].some((x) => Object.hasOwn(x, id)) || jobs.has(id) || S.prompts.some((p) => p.node === id);
+    S.text = text;
+    S.textAt = ++S.n;
+    S.tree = adopt(parse(text, path.basename(spec, path.extname(spec))), S.tree, { loose: (id) => S.fresh.includes(id) && !used(id), gone: S.gone });
+    parsed = true;
+    const ids = new Set();
+    walk(S.tree, (n) => ids.add(n.id));
+    S.fresh = [...ids].filter((id) => S.fresh.includes(id) || (typed && !had.has(id)));
+    for (const [id, words] of had) if (!ids.has(id) && used(id)) S.gone[words] = id;
     relay()?.catch(report);
+    tellSpec();
     changed();
   }
+  /** The human typed in the app. `base` is what they had in front of them when they did. */
+  function editSpec({ base, text }) {
+    if (typeof base !== 'string' || typeof text !== 'string') throw new Problem('Give base and text.');
+    readSpec();
+    const next = merge(base, text.replace(/\r\n?/g, '\n'), S.text);
+    if (next !== S.text) {
+      try { fs.writeFileSync(spec, mark + next.replaceAll('\n', ending)); } catch (e) { throw new Problem(`The spec could not be saved. ${e.message}`); }
+      S.specSent = false; // there is more now than what they sent
+      take(next, true);
+    }
+    return { text: S.text, at: S.textAt };
+  }
   const report = (e) => console.error(e.message);
-  const unread = () => diff(S.read, specText);
+  const unread = () => diff(S.read, S.text);
+  const specPage = () => ({ text: S.text, at: S.textAt, read: S.read, settled: S.settled });
+  const tellSpec = () => push('spec', specPage());
+  /** The agent knows the spec up to here now. */
+  function caughtUp(text) {
+    S.read = S.settled = text;
+    S.specSent = false;
+    S.fresh = [];
+    tellSpec();
+  }
 
   // ---------------------------------------------------------------- timeline
 
@@ -340,7 +382,7 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     if (!seg || !clip || !(Number.isInteger(local) && local >= 0 && local < seg.frames)) throw new Problem('That frame is not in the video any more.');
     const abort = (finalAbort = new AbortController()), signal = abort.signal, n = seg.start + local;
     const file = `${path.basename(spec, path.extname(spec))}-frame-${n}-${height}p.png`;
-    const job = (S.final = { state: 'rendering', progress: 0, height, title: `Frame ${n}`, file, frame: { clip: id, ver: seg.ver, local }, ...(clip.file || oneFrame(clip) ? {} : { whole: seg.frames }) });
+    const job = (S.final = { state: 'rendering', progress: 0, height, title: `Frame ${n}`, file, size: dims(height), frame: n, ...(clip.file || oneFrame(clip) ? {} : { whole: seg.frames }) });
     changed();
     let last = 0;
     return (async () => {
@@ -353,8 +395,6 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
           await picture(made, alone ? 0 : local, out, { ...size, signal });
         }, true); // someone is waiting for it
         Object.assign(job, { state: 'done', progress: 1, path: out, stamp: Date.now() });
-        const { segs } = S.timeline, same = (f) => f.file === file || (f.clip === id && f.ver === seg.ver && f.local === local);
-        S.frames = [...S.frames.filter((f) => !same(f) && segs.some((s) => s.id === f.clip && s.ver === f.ver)), { ...job.frame, height, file, stamp: job.stamp }];
         return `Rendered ${out}`;
       } catch (e) {
         if (signal.aborted) { S.final = null; return 'Full quality render cancelled.'; }
@@ -376,9 +416,9 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     const file = `${path.basename(spec, path.extname(spec))}${id === 'video' ? '' : `-${id}`}-${height}p.mp4`;
     const abort = (finalAbort = new AbortController());
     const signal = abort.signal;
-    const job = (S.final = { state: 'rendering', progress: 0, height, title: node.text, file });
+    const size = dims(height), from = S.timeline.segs.find((s) => s.id === segs[0].id)?.start ?? 0;
+    const job = (S.final = { state: 'rendering', progress: 0, height, title: node.text, file, size, from, version: S.timeline.version });
     changed();
-    const size = dims(height);
     const dir = at('tmp', `final-${++S.n}`);
     const done = segs.map(() => 0);
     let last = 0;
@@ -402,7 +442,6 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
           tell();
           return { base, small: info.source.height < size.height * 0.9, id: seg.id, ...info };
         }).catch((e) => { if (!signal.aborted) { job.error = `${seg.id}: ${e.message}`; abort.abort(); } throw e; })));
-        const from = S.timeline.segs.find((s) => s.id === segs[0].id)?.start ?? 0;
         const until = from + segs.reduce((n, s) => n + s.frames, 0);
         const laid = beds(S.timeline).filter((b) => b.start < until && b.end > from);
         await join(parts.map((p) => p.base), path.join(outDir, file), { silent: !parts.some((p) => p.audio), sounds: inSeconds(laid, from), signal });
@@ -425,19 +464,28 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
 
   // ---------------------------------------------------------------- prompts
 
-  async function addPrompt({ node, frame, region, text, send }) {
+  /** A frame of the video, said so that it stays true when parts move: which clip, and how far in. */
+  function locate({ clip: id, local: at }) {
+    const clip = S.clips[id], seg = S.timeline.segs.find((s) => s.id === id);
+    if (!clip) throw new Problem('That frame is no longer in the video.');
+    const local = Math.max(0, Math.min(clip.frames - 1, Math.round(at)));
+    return { clip: id, local, global: (seg?.start ?? 0) + local };
+  }
+
+  async function addPrompt({ node, frame, range, region, text, send }) {
     text = String(text ?? '').trim();
     if (!text) throw new Problem('The prompt is empty.');
     const p = { id: `p${(S.lastPrompt = (S.lastPrompt ?? 0) + 1)}`, node, where: need(node).map((n) => n.text), text, state: 'draft', at: Date.now() };
     if (frame) {
-      const clip = S.clips[frame.clip];
-      if (!clip) throw new Problem('That frame is no longer in the video.');
-      const local = Math.max(0, Math.min(clip.frames - 1, Math.round(frame.local)));
-      const seg = S.timeline.segs.find((s) => s.id === frame.clip);
-      p.frame = { clip: frame.clip, local, global: (seg?.start ?? 0) + local };
+      p.frame = locate(frame);
       if (region) p.region = Object.fromEntries(['x', 'y', 'w', 'h'].map((k) => [k, Math.max(0, Math.min(1, Number(region[k]) || 0))]));
       // What the human was looking at, kept even after the clip is replaced.
-      await still(`${clipBase({ id: frame.clip, ver: clip.ver })}.mp4`, local, S.fps, at('stills', `${p.id}.png`), { box: p.region });
+      await still(`${clipBase({ id: frame.clip, ver: S.clips[frame.clip].ver })}.mp4`, p.frame.local, S.fps, at('stills', `${p.id}.png`), { box: p.region });
+    } else if (range) {
+      const [from, to] = [locate(range.from), locate(range.to)].sort((a, b) => a.global - b.global);
+      p.range = { from, to };
+      const video = at(`preview-${S.timeline.version}.mp4`);
+      [, p.shown] = await Promise.all([still(video, from.global, S.fps, at('stills', `${p.id}.png`)), sheet(video, to.global - from.global + 1, at('stills', `${p.id}.jpg`), { from: from.global, fps: S.fps })]);
     }
     S.prompts.push(p);
     if (send) sendPrompts([p.id]); else changed();
@@ -453,6 +501,7 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
 
   const reach = (chain) => { const at = scopeOf(chain).at(-1); return at.id === 'video' ? 'the whole video' : `everything in "${at.id}"`; };
   const pct = (n) => `${Math.round(n * 100)}%`;
+  const heardAt = (from, to = from + 1) => beds(S.timeline).filter((b) => b.start < to && b.end > from).map((b) => `  what was playing: ${b.file} at ${((Math.max(from, b.start) - b.start) / S.fps).toFixed(2)}s (on ${b.id})`);
   function describe(p) {
     const lines = [`[${p.id}] ${p.where.join(' > ')}  (id: ${p.node})`];
     const chain = trail(p.node);
@@ -460,9 +509,17 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
       lines.push(`  frame ${p.frame.global} of the video = frame ${p.frame.local} (${(p.frame.local / S.fps).toFixed(3)}s) of clip "${p.frame.clip}"`);
       if (p.region) lines.push(`  boxed area: x ${pct(p.region.x)} to ${pct(p.region.x + p.region.w)}, y ${pct(p.region.y)} to ${pct(p.region.y + p.region.h)}`);
       lines.push(`  what they saw: ${at('stills', `${p.id}.png`)}`);
-      for (const b of beds(S.timeline)) if (p.frame.global >= b.start && p.frame.global < b.end) lines.push(`  what was playing: ${b.file} at ${((p.frame.global - b.start) / S.fps).toFixed(2)}s (on ${b.id})`);
+      lines.push(...heardAt(p.frame.global));
+    } else if (p.range) {
+      const { from, to } = p.range, last = to.global + 1;
+      lines.push(`  a stretch of time: frames ${from.global} to ${to.global} of the video, ${seconds(from.global)}s to ${seconds(last)}s (${seconds(last - from.global)}s long)`);
+      for (const s of S.timeline.segs.filter((s) => s.start < last && s.start + s.frames > from.global)) {
+        const [a, b] = [Math.max(0, from.global - s.start), Math.min(s.frames, last - s.start)];
+        lines.push(`    frames ${a} to ${b - 1} (${(a / S.fps).toFixed(3)}s to ${(b / S.fps).toFixed(3)}s) of clip "${s.id}"`);
+      }
+      lines.push(`  what they saw: ${at('stills', `${p.id}.jpg`)} (frames ${p.shown.join(', ')} of the video)`, ...heardAt(from.global, last));
     } else lines.push(p.node === 'video' ? '  about the whole video' : chain && isDirection(chain) ? `  about this direction, which applies to ${reach(chain)}` : '  about this whole part');
-    const s = !p.frame && S.sounds[p.node];
+    const s = !p.frame && !p.range && S.sounds[p.node];
     if (s) lines.push(`  its sound: ${s.files[s.take].file}${s.files.length > 1 ? ` (take ${s.take + 1} of ${s.files.length})` : ''}`);
     lines.push(`  "${p.text}"`);
     return lines.join('\n');
@@ -480,7 +537,7 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     const { reply } = waiter;
     waiter = null;
     for (const p of sent) p.state = 'seen';
-    if (S.specSent) { S.read = specText; S.specSent = false; }
+    if (S.specSent) caughtUp(S.text);
     save(); // on disk first: if anything stops now, status still lists them as open
     reply(text.join('\n'));
     changed();
@@ -505,7 +562,7 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
       const job = jobs.get(n.id);
       const range = ranges.get(n.id);
       const chain = [...parents, n];
-      const part = { id: n.id, parent: parents.at(-1)?.id ?? null, depth: parents.length, text: n.text, body: n.body, kind: n.kind, leaf: !n.children.length };
+      const part = { id: n.id, parent: parents.at(-1)?.id ?? null, depth: parents.length, text: n.text, body: n.body, kind: n.kind, line: n.line };
       if (isDirection(chain)) Object.assign(part, { direction: true, reach: reach(chain) });
       const s = S.sounds[n.id];
       if (s) part.sound = { take: s.take, takes: s.files.map((f) => path.basename(f.file)), chosen: !!s.chosen, stale: misfit(chain, ranges) };
@@ -524,8 +581,8 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     });
     return {
       title: S.tree.text, spec: path.basename(spec), fps: S.fps, size: S.size, preview: S.preview, full: S.full ?? Math.min(...S.size), jobs: S.jobs, timeline, parts,
-      prompts: S.prompts.map((p) => ({ ...p, still: p.frame ? `/still/${p.id}.png` : null })),
-      specEdits: unread(), specSent: S.specSent, agent: agentState(), final: S.final, frames: S.frames,
+      prompts: S.prompts.map((p) => ({ ...p, still: p.frame || p.range ? `/still/${p.id}.png` : null })),
+      specSent: S.specSent, agent: agentState(), final: S.final,
     };
   }
 
@@ -549,7 +606,9 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
       if (open.length) out.push('', 'Prompts you have picked up but not closed:', '', open.map(describe).join('\n\n'));
       const sent = S.prompts.filter((p) => p.state === 'sent').length;
       if (sent) out.push('', `${sent} more sent. Run wait to get them.`);
-      if (v.specEdits.length) out.push('', 'Spec changed since your last sync:', showDiff(v.specEdits));
+      const known = S.specSent ? S.text : S.settled, news = diff(S.read, known), typing = diff(known, S.text);
+      if (news.length) out.push('', 'Spec changed since your last sync:', showDiff(news));
+      if (typing.length) out.push('', 'The human is still changing the spec. Leave this until they send it:', showDiff(typing));
       return out.join('\n');
     },
     building({ args: [id, ...what] }) {
@@ -638,12 +697,11 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
       return 'Marked as up to date.';
     },
     sync({ args: [id] }) {
-      const changes = unread();
+      const now = S.specSent ? S.text : S.settled, changes = diff(S.read, now);
       const p = id && S.prompts.find((x) => x.id === id);
       if (id && !p) throw new Problem(`No prompt called ${id}.`);
       if (p && changes.length) p.spec = [...(p.spec ?? []), ...changes];
-      S.read = specText;
-      S.specSent = false;
+      caughtUp(now);
       changed();
       return changes.length ? `Read. If any of this is not yours, the human wrote it; build it too:\n${showDiff(changes)}` : 'The spec has not changed since your last sync.';
     },
@@ -703,7 +761,7 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
         if (!top) return sendFile(req, res, path.join(UI, 'index.html'));
         if (top === 'events') {
           res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
-          res.write(`event: state\ndata: ${JSON.stringify(view())}\n\n`);
+          res.write(`event: state\ndata: ${JSON.stringify(view())}\n\nevent: spec\ndata: ${JSON.stringify(specPage())}\n\n`);
           streams.add(res);
           req.on('close', () => streams.delete(res));
           return;
@@ -741,6 +799,7 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
         changed();
         return json({});
       }
+      if (top === 'spec') return json(editSpec(req.method === 'DELETE' ? { base: S.text, text: S.settled } : body));
       if (top === 'send') { sendPrompts(body.ids, body.spec); return json({}); }
       if (top === 'take') {
         const s = S.sounds[body.id];

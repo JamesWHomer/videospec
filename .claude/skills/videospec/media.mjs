@@ -123,9 +123,9 @@ export async function listen(file, picture) {
   return { seconds, step, loudness: last(/I:\s+(-?[\d.]+|-inf) LUFS/g), peak: last(/Peak:\s+(-?[\d.]+|-inf) dBFS/g) };
 }
 
-/** Nine evenly spaced frames on one image, so the agent can look at what it made. */
-export async function sheet(file, frames, out) {
+/** Nine evenly spaced frames on one image, so the agent can look at what it made. `from` starts further in. */
+export async function sheet(file, frames, out, { from = 0, fps } = {}) {
   const picks = [...new Set(Array.from({ length: 9 }, (_, i) => Math.round((i * (frames - 1)) / 8)))];
-  await ffmpeg(['-i', file, '-vf', `select='${picks.map((n) => `eq(n,${n})`).join('+')}',scale=480:-2,tile=3x3:padding=4`, '-fps_mode', 'vfr', '-frames:v', '1', '-q:v', '3', '-update', '1', out]);
-  return picks;
+  await ffmpeg([...(from ? ['-ss', String((from - 0.5) / fps)] : []), '-i', file, '-vf', `select='${picks.map((n) => `eq(n,${n})`).join('+')}',scale=480:-2,tile=3x3:padding=4`, '-fps_mode', 'vfr', '-frames:v', '1', '-q:v', '3', '-update', '1', out]);
+  return picks.map((n) => n + from);
 }

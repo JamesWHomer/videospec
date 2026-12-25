@@ -52,29 +52,31 @@ A tiny lighthouse at the edge of a quiet sea. Handmade and toy-like.
 - The beam finds it and it turns for home
 ```
 
-Write it in any shape. Sections that describe the video instead of being filmed, such as an overview, a style or the sound, are fine anywhere: the agent works out which is which, and the app lists them apart from the parts it films. If it gets one wrong, tell it.
+Write it in any shape. Sections that describe the video instead of being filmed, such as an overview, a style or the sound, are fine anywhere: the agent works out which is which, and the app keeps them apart from the parts it films. If it gets one wrong, tell it.
 
 Headings then nested lists is a good default, but one sentence is a valid spec. Say less than you think you need to: what you leave out, the agent decides, and you can always correct it. `<!-- comments -->` stay out of the tree.
 
 ## The app
 
-- **Tree**: your spec, with a thumbnail and live progress on each part. The pencil writes a prompt about that part.
 - **Picture**: plays straight through every part, and carries on by itself when the next one arrives. Drag on it to box an area.
-- **Sound**: effects come with each part. Music and ambience go under any part, or the whole video, and the agent can offer a few takes: pick one in the tree and it swaps in where you are.
-- **Prompts**: aimed at the exact frame by default. Click a higher level above the text box to widen it. Save them up and *Send all*, or *Send now*.
-- **Spec edits**: edit the file in any editor. The change shows up beside your prompts, and goes to the agent when you send it.
-- **Render**: full quality at the size you pick, for the whole video or one part. It repeats the commands the agent used, so it does not need the agent.
-- **Render frame**: the frame you are on at full quality. It takes the place of the preview, now and whenever you come back to that frame, and is saved too. It is quick when the part's command can make a single frame. If not, the whole part has to render, and the app says so.
+- **Timeline**: the film, and your spec laid out under it, so every line sits under its own frames. It scrolls and zooms, and follows along as it plays. Fold a section to make it one small block, which keeps a long film easy to see. Sounds lie underneath, and where the agent offers a few takes you pick one there.
+- **Prompts**: about the exact frame you are on by default. Click a part to write about all of it, or Shift + click two places on the timeline to write about the time between them: the agent gets the exact frames. *Save* them up, or *Send now*.
+- **Spec**: the markdown file itself, on the right. Write in it, or write a prompt and let the agent do it. What you type is saved as you go and shows as a diff until you send it, and the agent gets only that diff. Your prompts sit under the lines they are about, with what the agent did. Editing the file in any other editor works too.
+- **Render**: full quality at the size you pick, for the whole video or one part. It opens in the app when it is done. It repeats the commands the agent used, so it does not need the agent.
+- **Render frame**: the same for the frame you are on. It is quick when the part's command can make a single frame. If not, the whole part has to render, and the app says so.
 - **Settings**: preview quality, full quality, and how many parts render at once.
 
 | Key | |
 | --- | --- |
 | Space | play or pause |
 | ← → | one frame (ten with Shift) |
+| Shift + click | on the timeline: from here to there |
+| Ctrl + scroll, + − | zoom the timeline |
 | Enter | save the prompt |
-| Ctrl + Enter | send it now |
+| Ctrl + Enter | send the prompt, or your spec edits, now |
+| Ctrl + B | show or hide the spec |
 
-If a prompt clearly adds to the spec or contradicts it, the agent makes the smallest edit it can to the spec first, and shows you that edit beside your prompt. Everything else leaves the spec alone.
+If a prompt clearly adds to the spec or contradicts it, the agent makes the smallest edit it can to the spec first, and shows you that edit with your prompt. Everything else leaves the spec alone.
 
 ## How it works
 
@@ -85,10 +87,10 @@ If a prompt clearly adds to the spec or contradicts it, the agent makes the smal
 | `SKILL.md` | what the agent reads |
 | `videospec.mjs` | the command |
 | `server.mjs` | state, rendering, prompts |
-| `spec.mjs` | markdown to tree, stable ids, changes |
+| `spec.mjs` | markdown to tree, stable ids |
 | `media.mjs` | ffmpeg |
 | `capture.mjs` | any web page to exact video frames |
-| `ui/` | the app |
+| `ui/` | the app. `lines.js` in it compares and merges text, for the server too |
 
 Working files go in `.videospec/` next to the spec, and finished videos and frames in `renders/`. Run the tests with `node --test`.
 

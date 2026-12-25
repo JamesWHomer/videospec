@@ -28,7 +28,7 @@ Decide the look, the shared assets and the tools first, quickly. Then build part
 
 For each part:
 
-- `videospec building <id> "what you are doing"` so the human sees it in the tree.
+- `videospec building <id> "what you are doing"` so the human sees it in the UI.
 - Write whatever makes the part, next to the spec.
 - `videospec render <id> -- <command>`. The command must write a video to `{out}` and respect `{width}` `{height}` `{fps}`. `{quality}` is `preview` or `final`. Make it able to do one frame alone and pass it `{frame}`: that is `all`, or a frame number counted from 0, and then `{out}` is a `.png`. Without it, the human waits for the whole part to see one frame at full quality. Quote the placeholders in PowerShell.
 - **Look at the contact sheet it prints.** Fix what is wrong before moving on. The human should be critiquing taste, not catching mistakes.
@@ -70,14 +70,14 @@ Use whatever you decide fits the spec best. You are not limited to what is insta
 
 ## Prompts
 
-Each prompt says which part, or which exact frame, it is about. Frame prompts come with an image of what the human was looking at, with their box drawn on it if they made one. Open it.
+Each prompt says which part, exact frame or stretch of time it is about. Frames and stretches come with an image of what the human was looking at, with their box drawn on it if they made one. Open it.
 
 - Do what was asked, there, and leave the rest alone. A prompt on a high level applies to everything inside it.
 - Render, look, then `videospec done <prompt> "what you changed"`, in one plain sentence. The human reads it in the UI.
 - Prompts that touch different parts can be done in parallel.
 
-**The spec stays the human's.** Edit it only when a prompt clearly contradicts it or clearly adds something it should have said. Then change as few words as you can, in their style, *before* changing the video, and run `videospec sync <prompt>` so they see the edit beside their prompt. A fix, a tweak or a matter of taste ("slower", "that rock looks odd") does not belong in the spec. Never add detail only because you decided it.
+**The spec stays the human's.** Edit it only when a prompt clearly contradicts it or clearly adds something it should have said. Then change as few words as you can, in their style, *before* changing the video, and run `videospec sync <prompt>` so they see the edit with their prompt. A fix, a tweak or a matter of taste ("slower", "that rock looks odd") does not belong in the spec. Never add detail only because you decided it.
 
-When the human edits the spec themselves they send it from the UI, and `wait` prints the changed lines. Build those. Run `videospec sync` whenever you have read the current spec another way.
+When the human edits the spec themselves they send it from the UI, and `wait` prints the changed lines. Build those. `status` also shows what they are still typing: leave that until they send it. Run `videospec sync` whenever you have read the current spec another way.
 
 `videospec final 1080` is the same as the render button. Leave it to the human unless they ask.
