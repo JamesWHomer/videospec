@@ -10,13 +10,13 @@ import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { parse, adopt, walk, wording } from './spec.mjs';
 import { diff, merge, showDiff } from './ui/lines.js';
-import { run, ingest, join, listen, still, picture, sheet, checkTools } from './media.mjs';
+import { run, ingest, join, listen, still, picture, sheet, encode, formats, checkTools, FORMATS, QUALITIES } from './media.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const UI = path.join(HERE, 'ui');
 /** Which version of this tool a server is running, so `open` can replace an older one. */
 export const CODE = createHash('sha1').update(['server.mjs', 'spec.mjs', 'media.mjs', 'ui/lines.js'].map((f) => fs.readFileSync(path.join(HERE, f))).join()).digest('hex').slice(0, 12);
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.mp4': 'video/mp4', '.jpg': 'image/jpeg', '.png': 'image/png' };
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.mp4': 'video/mp4', '.jpg': 'image/jpeg', '.png': 'image/png', '.gif': 'image/gif', '.webm': 'video/webm', '.mov': 'video/quicktime' };
 
 export const dataDir = (spec) => path.join(path.dirname(spec), '.videospec', path.basename(spec, path.extname(spec)));
 
@@ -25,6 +25,7 @@ class Problem extends Error {}
 
 export async function serve({ spec, port = 4747, browser = true, ...flags }) {
   await checkTools();
+  const able = await formats();
   const home = dataDir(spec);
   const at = (...p) => path.join(home, ...p);
   for (const d of ['clips', 'thumbs', 'stills', 'tmp']) fs.mkdirSync(at(d), { recursive: true });
@@ -407,47 +408,80 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     })();
   }
 
-  function final(height, id = 'video') {
+  /**
+   * A finished video, made by running every kept command again. `from` and `to` are frames of the video, for a
+   * stretch of it; otherwise it is all of `id`. `under` is a file size in MB to stay below, in place of `quality`.
+   */
+  function final({ height, id = 'video', fps = S.fps, format = 'mp4', quality = 'best', under, sound = true, from, to }) {
     if (S.final?.state === 'rendering') throw new Problem('A full quality render is already running.');
-    if (!(height >= 144 && height <= 4320)) throw new Problem('Give a height between 144 and 4320, like 1080.');
-    const node = need(id).at(-1);
-    const segs = segments(need(id));
-    if (!segs.length) throw new Problem('Nothing has been rendered yet.');
-    const file = `${path.basename(spec, path.extname(spec))}${id === 'video' ? '' : `-${id}`}-${height}p.mp4`;
+    if (!(Number.isInteger(height) && height >= 144 && height <= 4320)) throw new Problem('Give a height between 144 and 4320, like 1080.');
+    if (!(Number.isInteger(fps) && fps >= 1 && fps <= 120)) throw new Problem('Frames a second goes from 1 to 120.');
+    if (!Object.hasOwn(FORMATS, format)) throw new Problem(`The format is one of: ${Object.keys(FORMATS).join(', ')}.`);
+    if (!able.includes(format)) throw new Problem(`This ffmpeg cannot make ${FORMATS[format].name} files.`);
+    if (format === 'gif' && fps > 50) throw new Problem('A GIF goes up to 50 frames a second.');
+    if (!QUALITIES.includes(quality)) throw new Problem(`The quality is one of: ${QUALITIES.join(', ')}.`);
+    if (under !== undefined && !FORMATS[format].crf) throw new Problem('A size to stay under works for mp4, h265 and webm.');
+    const node = need(id).at(-1), all = segments(need(id)).map((s) => S.timeline.segs.find((x) => x.id === s.id)).filter(Boolean);
+    if (!all.length) throw new Problem('Nothing has been rendered yet.');
+    const span = from !== undefined || to !== undefined, last = all.at(-1);
+    [from, to] = [from ?? all[0].start, to ?? last.start + last.frames];
+    if (!(Number.isInteger(from) && Number.isInteger(to) && from >= 0 && from < to && to <= S.timeline.total)) throw new Problem(`That stretch is not in the video, which is ${seconds(S.timeline.total)}s long.`);
+
+    // Every part keeps its place at the new frame rate, so nothing drifts against the sound.
+    const on = (f) => Math.round((f * fps) / S.fps), [first, end] = [on(from), on(to)];
+    const segs = all.map((s) => ({ ...s, cut: { skip: Math.max(0, first - on(s.start)), frames: Math.min(end, on(s.start + s.frames)) - Math.max(first, on(s.start)) } })).filter((s) => s.cut.frames > 0);
+    const frames = end - first;
+    if (!frames) throw new Problem('That stretch is shorter than one frame.');
+    if (under !== undefined && !(under > 0 && (under * 8e6) / (frames / fps) > 60e3)) throw new Problem(`${under} MB is too small for ${(frames / fps).toFixed(1)} seconds of video.`);
+
+    const clock = (f) => { const s = f / S.fps; return `${Math.floor(s / 60)}:${(s % 60).toFixed(2).padStart(5, '0')}`; };
+    const { ext, name } = FORMATS[format], outDir = path.join(path.dirname(spec), 'renders');
+    const file = [path.basename(spec, path.extname(spec)), span ? `${seconds(from)}s-to-${seconds(to)}s` : id !== 'video' && id, `${height}p`, fps !== S.fps && `${fps}fps`, format === 'h265' && 'h265',
+      under !== undefined ? `under-${under}mb` : quality !== 'best' && format !== 'png' && quality, !sound && format !== 'gif' && 'silent', !ext && 'frames'].filter(Boolean).join('-') + (ext ? `.${ext}` : '');
     const abort = (finalAbort = new AbortController());
     const signal = abort.signal;
-    const size = dims(height), from = S.timeline.segs.find((s) => s.id === segs[0].id)?.start ?? 0;
-    const job = (S.final = { state: 'rendering', progress: 0, height, title: node.text, file, size, from, version: S.timeline.version });
+    const size = { ...dims(height), fps };
+    const job = (S.final = { state: 'rendering', progress: 0, height, title: span ? `${clock(from)} to ${clock(to)}` : node.text, file, size, format, from, version: S.timeline.version });
     changed();
-    const dir = at('tmp', `final-${++S.n}`);
-    const done = segs.map(() => 0);
-    let last = 0;
+    const dir = at('tmp', `final-${++S.n}`), out = path.join(outDir, file);
+    // An ordinary MP4 is encoded once, part by part. Anything else is made from a joined copy that is close to lossless.
+    const again = format !== 'mp4' || under !== undefined, level = QUALITIES.indexOf(quality);
+    const done = segs.map(() => 0), work = segs.reduce((n, s) => n + s.frames, 0);
+    let told = 0, encoded = 0;
     const tell = () => {
-      const sum = segs.reduce((s, seg) => s + seg.frames, 0);
-      job.progress = segs.reduce((s, seg, i) => s + done[i] * seg.frames, 0) / sum;
-      if (Date.now() - last > 200) { last = Date.now(); push('final', job); }
+      const made = segs.reduce((n, s, i) => n + done[i] * s.frames, 0) / work;
+      job.progress = again ? made * 0.75 + encoded * 0.25 : made;
+      if (Date.now() - told > 200) { told = Date.now(); push('final', job); }
     };
     return (async () => {
       try {
         fs.mkdirSync(dir, { recursive: true });
-        const outDir = path.join(path.dirname(spec), 'renders');
         fs.mkdirSync(outDir, { recursive: true });
         const parts = await Promise.all(segs.map((seg, i) => slot(async () => {
           const clip = S.clips[seg.id];
           const made = await produce(clip, seg.id, { size, quality: 'final', tag: `final-${S.n}`, signal, onProgress: (p) => { done[i] = p * 0.95; tell(); } });
           const base = path.join(dir, String(i));
-          const info = await ingest(made, base, { ...size, final: true, signal });
+          const info = await ingest(made, base, { ...size, crf: again ? 6 : FORMATS.mp4.crf[level], cut: seg.cut, signal });
           if (!clip.file) await fsp.rm(made, { force: true });
           done[i] = 1;
           tell();
           return { base, small: info.source.height < size.height * 0.9, id: seg.id, ...info };
         }).catch((e) => { if (!signal.aborted) { job.error = `${seg.id}: ${e.message}`; abort.abort(); } throw e; })));
-        const until = from + segs.reduce((n, s) => n + s.frames, 0);
-        const laid = beds(S.timeline).filter((b) => b.start < until && b.end > from);
-        await join(parts.map((p) => p.base), path.join(outDir, file), { silent: !parts.some((p) => p.audio), sounds: inSeconds(laid, from), signal });
+        const laid = sound ? beds(S.timeline).filter((b) => b.start < to && b.end > from) : [];
+        const silent = !sound || !(laid.length || parts.some((p) => p.audio)), made = ext ? path.join(dir, `made.${ext}`) : out, joined = again ? path.join(dir, 'joined.mkv') : made;
+        await join(parts.map((p) => p.base), joined, { silent, sounds: inSeconds(laid, from), master: again, signal });
+        if (again) {
+          if (!ext) { // a folder of its own: clear only what an earlier render left in it
+            fs.mkdirSync(out, { recursive: true });
+            for (const f of fs.readdirSync(out)) if (/^(\d{5}\.png|sound\.wav)$/.test(f)) fs.rmSync(path.join(out, f), { force: true });
+          }
+          await encode(joined, made, { format, level, under: under && under * 1e6, frames, fps, silent, dir, signal, onProgress: (p) => { encoded = p; tell(); } });
+        }
+        if (ext) try { fs.renameSync(made, out); } catch { fs.copyFileSync(made, out); } // only a whole one takes the place of the last; copied when that is still open
         const small = parts.filter((p) => p.small).map((p) => p.id);
-        Object.assign(job, { state: 'done', progress: 1, path: path.join(outDir, file), stamp: Date.now(), small });
-        return `Rendered ${job.path}${small.length ? `\nScaled up from a smaller source: ${small.join(', ')}` : ''}`;
+        const bytes = ext ? fs.statSync(out).size : fs.readdirSync(out).reduce((n, f) => n + fs.statSync(path.join(out, f)).size, 0);
+        Object.assign(job, { state: 'done', progress: 1, path: out, stamp: Date.now(), small, bytes, frames });
+        return `Rendered ${job.path} (${name}, ${size.width}x${size.height} at ${fps} fps, ${(frames / fps).toFixed(2)}s, ${(bytes / 1e6).toFixed(1)} MB)${small.length ? `\nScaled up from a smaller source: ${small.join(', ')}` : ''}`;
       } catch (e) {
         if (job.error || !signal.aborted) {
           Object.assign(job, { state: 'failed', error: job.error ?? e.message });
@@ -460,6 +494,14 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
         changed();
       }
     })();
+  }
+
+  /** Show the last render in the computer's own file window. */
+  function reveal() {
+    const file = S.final?.path;
+    if (!file || !fs.existsSync(file)) throw new Problem('The file is not in the renders folder any more.');
+    const [cmd, args] = process.platform === 'win32' ? ['explorer.exe', [`/select,"${file}"`]] : process.platform === 'darwin' ? ['open', ['-R', file]] : ['xdg-open', [path.dirname(file)]];
+    spawn(cmd, args, { stdio: 'ignore', detached: true, windowsVerbatimArguments: true }).on('error', () => {}).unref();
   }
 
   // ---------------------------------------------------------------- prompts
@@ -582,7 +624,7 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     return {
       title: S.tree.text, spec: path.basename(spec), fps: S.fps, size: S.size, preview: S.preview, full: S.full ?? Math.min(...S.size), jobs: S.jobs, timeline, parts,
       prompts: S.prompts.map((p) => ({ ...p, still: p.frame || p.range ? `/still/${p.id}.png` : null })),
-      specSent: S.specSent, agent: agentState(), final: S.final,
+      specSent: S.specSent, agent: agentState(), final: S.final, formats: able,
     };
   }
 
@@ -713,7 +755,10 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
       const left = S.prompts.filter((x) => x.state === 'seen').length;
       return left ? `Closed. ${left} still open.` : 'Closed. None left open.';
     },
-    final: ({ args: [height, id] }) => final(Number(height), id),
+    final: ({ args: [height, id], options: { fps, from, to, under, ...rest } = {} }) => {
+      const number = (v) => (v === undefined ? undefined : Number(v)), frame = (s) => (s === undefined ? undefined : Math.round(Number(s) * S.fps));
+      return final({ height: number(height), id, fps: number(fps), from: frame(from), to: frame(to), under: number(under), ...rest });
+    },
   };
   const keep = (id) => { const { command, file, cwd, marks } = S.clips[id]; return { command, file, cwd, marks }; };
 
@@ -808,9 +853,10 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
         await assemble();
         return json({});
       }
-      if (top === 'final') { final(Number(body.height), body.id).catch(() => {}); return json({}); }
+      if (top === 'final') { final(body).catch(() => {}); return json({}); }
       if (top === 'frame') { finalFrame(Number(body.height), body).catch(() => {}); return json({}); }
       if (top === 'settings') { settings(body); return json({}); }
+      if (top === 'reveal') { reveal(); return json({}); }
       if (top === 'cancel') { finalAbort?.abort(); return json({}); }
       res.writeHead(404).end();
     } catch (e) {

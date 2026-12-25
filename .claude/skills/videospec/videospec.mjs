@@ -25,6 +25,8 @@ const HELP = `videospec: build a video from a markdown spec
   sync [prompt]                   mark the spec as read; with a prompt id, record your spec edit on it
   done <prompt> "what changed"    close a prompt
   final <height> [id]             full quality render, same as the button in the UI
+        [--from sec] [--to sec] [--fps 60] [--format mp4|h265|webm|mov|gif|png] [--silent]
+        [--quality best|balanced|small] or [--under MB]
 
   -s <spec.md>                    which spec, if it cannot be found from the current folder`;
 
@@ -39,8 +41,9 @@ for (let i = 0; i < own.length; i++) {
   if (a === '-s' || a === '--spec') flags.spec = own[++i];
   else if (a === '--mark') flags.mark.push(own[++i]);
   else if (a === '--no-browser') flags.browser = false;
+  else if (a === '--silent') flags.sound = false;
   else if (a === '-h' || a === '--help') flags.help = true;
-  else if (/^--(size|fps|preview|jobs|port)$/.test(a)) flags[a.slice(2)] = own[++i];
+  else if (/^--(size|fps|preview|jobs|port|format|quality|under|from|to)$/.test(a)) flags[a.slice(2)] = own[++i];
   else args.push(a);
 }
 const name = args.shift();
@@ -100,7 +103,7 @@ if (!name || name === 'help' || flags.help) {
   const port = await findPort();
   if (!port) fail('No open spec found from this folder. Start one with: open <spec.md>, or say which with -s <spec.md>.');
   try {
-    const { text, code } = await send(port, { name, args, command, marks: flags.mark, cwd: process.cwd() });
+    const { text, code } = await send(port, { name, args, command, marks: flags.mark, options: { ...flags, mark: undefined, spec: undefined }, cwd: process.cwd() });
     (code ? console.error : console.log)(text);
     process.exitCode = code;
   } catch {

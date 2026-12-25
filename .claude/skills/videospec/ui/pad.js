@@ -246,6 +246,7 @@ export function makePad(root, { dress, typed, picked, save }) {
     get lines() { return lines; },
     draw: redraw,
     block: (i) => blocks[i],
+    indexOf: (block) => blocks.indexOf(block),
     /** Someone else changed the text: put it in without losing the place, and let undo keep their change. */
     set(next, rebase) {
       if (!composing) look();

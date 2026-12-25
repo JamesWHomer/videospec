@@ -33,10 +33,10 @@ For each part:
 - `videospec render <id> -- <command>`. The command must write a video to `{out}` and respect `{width}` `{height}` `{fps}`. `{quality}` is `preview` or `final`. Make it able to do one frame alone and pass it `{frame}`: that is `all`, or a frame number counted from 0, and then `{out}` is a `.png`. Without it, the human waits for the whole part to see one frame at full quality. Quote the placeholders in PowerShell.
 - **Look at the contact sheet it prints.** Fix what is wrong before moving on. The human should be critiquing taste, not catching mistakes.
 
-The command is kept. The full quality render runs the same command again at the size the human picks, without you. So:
+The command is kept. The full quality render runs the same command again at the size and frame rate the human picks, without you. So:
 
-- Animate by time, not by frame count, and seed anything random, so every size gives the same picture.
-- Never hard-code a size. Spend more on samples and detail when `{quality}` is `final`, and keep `preview` fast.
+- Animate by time, not by frame count, and seed anything random, so every size and frame rate gives the same motion.
+- Never hard-code a size or a frame rate. Spend more on samples and detail when `{quality}` is `final`, and keep `preview` fast.
 
 Pick the level to render at yourself. One clip covers its part and everything inside it, and clips are joined with straight cuts in spec order, so anything that has to flow without a cut belongs in one clip. If a clip covers several smaller parts, say when each starts with `--mark child=seconds`, so the human can jump to them.
 
@@ -80,4 +80,4 @@ Each prompt says which part, exact frame or stretch of time it is about. Frames 
 
 When the human edits the spec themselves they send it from the UI, and `wait` prints the changed lines. Build those. `status` also shows what they are still typing: leave that until they send it. Run `videospec sync` whenever you have read the current spec another way.
 
-`videospec final 1080` is the same as the render button. Leave it to the human unless they ask.
+`videospec final 1080` is the same as the render button, and `help` lists its options. Leave it to the human unless they ask.

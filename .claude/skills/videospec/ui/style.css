@@ -111,6 +111,8 @@ footer { flex: none; min-width: 0; padding: 12px 14px; }
 #ask svg { width: 14px; height: 14px; }
 
 .note { margin: 5px 12px 9px 20px; padding: 8px 10px; border-left: 3px solid var(--pencil); border-radius: 3px 6px 6px 3px; background: #352f17; color: var(--text); font: 13px/1.45 "Segoe UI Variable Text", "Segoe UI", -apple-system, "SF Pro Text", system-ui, sans-serif; white-space: normal; display: grid; gap: 7px; cursor: default; }
+.note.fresh { animation: land 1.5s ease-out; }
+@keyframes land { from { background: #8a7420; } }
 .note.sent, .note.seen { border-left-color: #a88f3f; background: #272727; }
 .note.done { display: block; border-left-color: #6a6a6a; background: none; padding: 1px 0 1px 10px; margin-top: 2px; color: var(--quiet); font-size: 12.5px; }
 .note.done[open] { background: #272727; padding: 6px 10px 8px; }
@@ -128,6 +130,8 @@ footer { flex: none; min-width: 0; padding: 12px 14px; }
 .note .where:hover strong { text-decoration: underline; }
 .note .where img { width: 74px; border-radius: 3px; }
 .note .where strong { font-weight: 600; }
+.note .where small { display: block; font-size: 12px; color: var(--quiet); }
+.note.draft .where small { color: #cfc6a3; }
 .note p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .note textarea { min-height: 0; padding: 5px 8px; resize: none; background: #1a1708; border-color: #5c5129; }
 .note .row { justify-content: flex-end; }
@@ -204,31 +208,44 @@ footer { flex: none; min-width: 0; padding: 12px 14px; }
 .cell .takes button { min-width: 22px; height: 19px; text-align: center; color: #c4c4c4; font-size: 12px; }
 .cell .takes button[aria-checked="true"] { background: var(--text); color: #1a1a1a; font-weight: 600; }
 
-/* ---- playing it, and writing about it */
-#desk { display: flex; align-items: center; gap: 12px; margin-top: 12px; font-variant-numeric: tabular-nums; }
+/* ---- playing it */
+#desk { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; font-variant-numeric: tabular-nums; }
 .keys, #zoom { display: flex; gap: 4px; }
+#zoom { margin-left: auto; }
+.keys button, #sound, #zoom button { background: none; }
+.keys button:hover, #sound:hover, #zoom button:hover { background: var(--raised); }
 .keys button, #sound, #zoom button:has(svg) { padding: 8px 9px; }
-#play { background: var(--text); color: #1a1a1a; padding: 8px 14px; }
-#play:hover { background: #fff; }
+.keys #play { background: var(--text); color: #1a1a1a; padding: 8px 14px; }
+.keys #play:hover { background: #fff; }
 #play .is-play { fill: currentColor; }
 #play .is-pause { stroke-width: 3; }
 .paused #play .is-pause, .playing-now #play .is-play { display: none; }
 .frame { color: var(--quiet); white-space: nowrap; }
 .frame input { width: 6ch; min-height: 32px; padding: 4px 6px; text-align: right; color: var(--text); background: var(--well); border: 1px solid var(--line); border-radius: 6px; font-variant-numeric: tabular-nums; }
-#speeds { display: flex; border-radius: 6px; background: var(--raised); }
-#speeds button { background: none; padding: 4px 7px; color: var(--quiet); }
-#speeds button[aria-checked="true"] { background: var(--raised-more); color: var(--text); font-weight: 600; }
+select { min-height: 32px; padding: 4px 6px; border: 0; border-radius: 6px; font: inherit; color: inherit; background: var(--raised); cursor: pointer; }
+select:hover { background: var(--raised-more); }
 #sound.off .waves { display: none; }
-#composer { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 5px; border-radius: 8px; background: var(--raised); }
-#target { flex: none; max-width: 40%; }
-#target button { display: flex; align-items: center; gap: 5px; max-width: 100%; min-height: 30px; padding: 3px 9px; background: var(--pencil); color: var(--on-pencil); font-weight: 600; border-radius: 5px; opacity: 1; }
-#target span { overflow: hidden; text-overflow: ellipsis; }
-#target svg { flex: none; width: 14px; height: 14px; }
+
+/* ---- writing about it. What it is about is yellow: here, on the film and on the picture */
+#composer { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 7px 12px; margin-top: 12px; padding: 10px; border-radius: 8px; background: #232323; }
+#look { grid-row: span 2; width: 128px; height: 72px; display: flex; overflow: hidden; border-radius: 4px; background: var(--well); outline: 2px solid var(--pencil); }
+#look canvas { width: 100%; height: 100%; }
+#look img { flex: 1; min-width: 0; height: 100%; object-fit: cover; }
+#look img + img { border-left: 2px solid var(--pencil); }
+#look[hidden] ~ * { grid-column: 1 / -1; }
+#target { display: flex; align-items: center; gap: 4px; min-width: 0; font-variant-numeric: tabular-nums; }
+#target span { flex: none; margin: 0 4px 0 2px; color: var(--quiet); }
+#target .near + span { margin-left: 6px; }
+#target button { flex: 0 1 auto; min-width: 3ch; max-width: 28ch; min-height: 26px; padding: 1px 10px; overflow: hidden; text-overflow: ellipsis; background: none; color: var(--quiet); border-radius: 5px; box-shadow: inset 0 0 0 1px #454545; }
+#target button:hover { background: var(--raised-more); color: var(--text); }
+#target .near { flex-shrink: 0; }
+#target button[aria-checked="true"] { background: var(--pencil); color: var(--on-pencil); font-weight: 600; box-shadow: none; }
 textarea { width: 100%; resize: vertical; padding: 8px 10px; background: var(--well); border: 1px solid var(--line); border-radius: 6px; field-sizing: content; }
 textarea::placeholder { color: #9b9b9b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #words { flex: 1; min-width: 0; min-height: 32px; max-height: 140px; padding: 5px 9px; resize: none; }
 #words:focus { outline: 2px solid var(--pencil); outline-offset: -1px; }
 #save { background: var(--raised-more); }
+#send { padding: 4px 18px; }
 .row { display: flex; align-items: center; gap: 8px; }
 
 /* ---- render dialog */
@@ -243,8 +260,20 @@ fieldset input { position: absolute; opacity: 0; }
 fieldset label:has(:checked) { background: var(--text); color: #1a1a1a; font-weight: 600; }
 fieldset label:has(:focus-visible) { outline: 2px solid var(--text); outline-offset: 2px; }
 dialog .row { justify-content: flex-end; }
-#render-note, dialog .note { color: var(--quiet); }
-dialog .note { margin-top: -8px; font-size: 12px; }
+#render-note, dialog .hint { color: var(--quiet); }
+dialog .hint { margin-top: -8px; font-size: 12px; }
+#render-dialog { width: min(660px, calc(100vw - 32px)); }
+#render-dialog form { gap: 12px; }
+#render-dialog fieldset, #span, #under, #kind-note { padding-left: 130px; }
+#render-dialog fieldset { position: relative; }
+#render-dialog legend { float: left; width: 124px; margin-left: -130px; padding: 5px 0; }
+#render-dialog fieldset label { max-width: 24ch; white-space: nowrap; }
+#render-dialog #kind-note { margin-top: -6px; font-size: 13px; }
+#span, #under { display: flex; gap: 12px; margin-top: -4px; color: var(--quiet); }
+#under { gap: 6px; align-items: center; }
+#span input, #under input { width: 9ch; margin-left: 4px; padding: 4px 8px; color: var(--text); background: var(--well); border: 1px solid var(--line); border-radius: 6px; font-variant-numeric: tabular-nums; }
+#under input { margin: 0; }
+#render-dialog #render-note { padding-top: 12px; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
 dialog h3 { padding-bottom: 6px; font-size: 14px; font-weight: 400; color: var(--quiet); }
 dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 16px; }
 dd { margin: 0; color: var(--quiet); }
@@ -274,8 +303,6 @@ dd { margin: 0; color: var(--quiet); }
   #stage { order: 1; }
   #viewer { flex: none; width: 100%; height: min(56vh, calc((100vw - 28px) / var(--ratio))); }
   footer { order: 2; }
-  #desk { flex-wrap: wrap; }
-  #composer { order: -1; flex-basis: 100%; }
   #spec { order: 3; border-radius: 0; }
   #edge { display: none; }
   #page { overflow: visible; }
@@ -283,8 +310,12 @@ dd { margin: 0; color: var(--quiet); }
 }
 @media (max-width: 640px) {
   header { flex-wrap: wrap; }
-  #composer { flex-wrap: wrap; justify-content: flex-end; }
-  #target { max-width: 100%; margin-right: auto; }
+  #desk { flex-wrap: wrap; }
+  #look { display: none; }
+  #look ~ * { grid-column: 1 / -1; }
+  #target { overflow-x: auto; }
+  #target button { flex: none; }
+  #composer .row { flex-wrap: wrap; justify-content: flex-end; }
   #words { flex-basis: 100%; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }

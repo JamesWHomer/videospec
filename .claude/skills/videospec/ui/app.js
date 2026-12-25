@@ -7,7 +7,6 @@ const set = (node, key, value) => { if (node[key] !== value) node[key] = value; 
 const SPEAKER = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 6v4h2.5l3.5 3V3L5 6zM11 5.5q2 2.5 0 5"/></svg>';
 const PENCIL = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 13.5l.8-3L10.5 3.3a1.5 1.5 0 012.2 2.2L5.5 12.7z"/></svg>';
 
-const CROSS = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 5l6 6M11 5l-6 6"/></svg>';
 const CHECK = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg>';
 const CHEVRON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4.5L10 8l-4 3.5"/></svg>';
 /** Small choices about this page, kept in this browser. */
@@ -85,6 +84,7 @@ for (const v of [a, b]) {
   v.addEventListener('ended', () => { if (v === video) { setFrame(T.total - 1); settle(); drawPlayer(); } });
   const tick = (_, meta) => {
     if (v === video && !v.paused && !v.seeking) setFrame(clamp(meta.mediaTime * V.fps));
+    if (v === video) drawLook();
     v.requestVideoFrameCallback(tick);
   };
   v.requestVideoFrameCallback(tick);
@@ -439,7 +439,7 @@ let press = null;
 const under = (e) => frameAt(e.clientX - $('strip').getBoundingClientRect().left + $('strip').scrollLeft);
 $('strip').addEventListener('pointerdown', (e) => {
   const strip = $('strip'), box = strip.getBoundingClientRect();
-  if (e.button || !T.total || e.target.closest('#marks button') || e.clientY > box.top + strip.clientHeight + strip.clientTop) return; // a mark, or the scroll bar
+  if (e.button || !T.total || (!e.shiftKey && e.target.closest('#marks button')) || e.clientY > box.top + strip.clientHeight + strip.clientTop) return; // a mark, or the scroll bar
   if (!e.shiftKey && e.target.closest('.cell')) return;
   if (e.target.closest('.fold, .takes')) return;
   e.preventDefault(); // no text selection
@@ -466,11 +466,12 @@ function choosing(a, b) {
   drawRange();
   drawTarget();
 }
+/** The stretch of film the prompt is about, when it is about more than one frame. */
 function drawRange() {
-  const on = aim.level === 'range' && T.total;
-  if (on && aim.to > T.total - 1) aim.to = T.total - 1;
-  $('range').hidden = !on;
-  if (on) place($('range'), xOf(aim.from), Math.max(2, xOf(aim.to + 1) - xOf(aim.from)));
+  if (aim.level === 'range' && aim.to > T.total - 1) aim.to = T.total - 1;
+  const [from, to] = aimedAt() ?? [];
+  $('range').hidden = from === undefined;
+  if (from !== undefined) place($('range'), xOf(from), Math.max(2, xOf(to + 1) - xOf(from)));
 }
 
 /** Where a prompt sits in the video on screen now. */
@@ -486,7 +487,7 @@ function drawMarks() {
   $('marks').replaceChildren(...V.prompts.filter((p) => p.frame || p.range).flatMap((p) => {
     const s = T.total && spot(p);
     if (!s) return [];
-    const m = el('button', { className: `${p.range ? 'over' : 'at'} ${p.state}`, title: p.text, ariaLabel: `Prompt: ${p.text}`, onclick: () => visit(p) });
+    const m = el('button', { className: `${p.range ? 'over' : 'at'} ${p.state}`, title: p.text, ariaLabel: `Prompt: ${p.text}`, onclick: (e) => e.shiftKey || visit(p) });
     if (p.range) place(m, xOf(s.start), Math.max(4, xOf(s.end) - xOf(s.start))); else place(m, (xOf(s.start) + xOf(s.start + 1)) / 2);
     return [m];
   }));
@@ -499,45 +500,90 @@ function choose(id, fromPad = false) {
   if (aim.level === 'range') aim = { level: 'frame' };
   if (chain && T.total) goto(chain.start);
   aim = { level: id };
-  drawRange();
   drawTarget();
   if (!fromPad) reveal(id);
 }
 
 // ------------------------------------------------------------------ writing a prompt
 
-let aim = { level: 'frame' }; // 'frame', 'range' with from and to, or a part's id
+let aim = { level: 'frame' }; // 'frame', 'range' with from and to, or a part's id with `was`: the range it was widened from
 let box = null, drawing = null;
 const writing = () => $('words').value.trim() !== '';
+/** The first and last frame of what the prompt is about, when it is more than one frame. */
+function aimedAt() {
+  if (!T.total) return null;
+  if (aim.level === 'range') return [aim.from, aim.to];
+  const part = partOf(aim.level), here = part?.direction ? trail(part.id).findLast((p) => p.start !== undefined) : part?.start !== undefined && part; // direction has no film of its own
+  return here ? [here.start, here.end - 1] : null;
+}
+/** The parts all of a stretch is in, widest first. */
+const shared = ({ from, to }) => { const end = trail(partAt(to).id); return trail(partAt(from).id).filter((p) => end.includes(p)); };
 
 let targetKey = '';
+/** What the prompt is about, out of everything it could be: this frame, or any part it is in, up to the whole video. */
 function drawTarget() {
   if (!V) return;
   if (!['frame', 'range'].includes(aim.level) && !partOf(aim.level)) aim = { level: 'frame' };
-  const part = partOf(aim.level === 'frame' && !T.total ? 'video' : aim.level);
-  const name = part ? part.text : aim.level === 'range' ? `${clock(aim.from)} to ${clock(aim.to + 1)}` : `Frame ${frame}${box ? ', boxed area' : ''}`;
+  const part = partOf(aim.level === 'frame' && !T.total ? 'video' : aim.level), near = aim.level === 'range' ? aim : aim.was;
+  const here = near ? shared(near) : T.total ? trail(partAt(frame)?.id) : [], wider = part && !here.includes(part) ? trail(part.id) : here;
+  const closest = near ? `${clock(near.from)} to ${clock(near.to + 1)}` : `${box ? 'Boxed area of frame' : 'Frame'} ${frame}`;
   $('words').placeholder = part ? (part.direction ? `What should change? This applies to ${part.reach}.` : part.parent ? 'What should change in this part?' : 'What should change in the whole video?')
     : aim.level === 'range' ? 'What should change in this stretch?' : box ? 'What should change in this area?' : 'What should change? Drag on the picture to box one area.';
-  const loose = aim.level !== 'frame' && !!T.total, key = JSON.stringify([aim.level, loose]);
+  $('box').hidden = !box || !!part;
+  drawLook();
+  const key = JSON.stringify([part?.id ?? aim.level, near, wider.map((p) => [p.id, p.text]), T.version]);
   if (key === targetKey) { // rebuilding under the pointer would swallow clicks
-    set($('target').querySelector('span'), 'textContent', name);
+    const first = $('target').querySelector('.near');
+    if (first) set(first, 'textContent', closest);
     return;
   }
   targetKey = key;
-  const chip = el('button', { type: 'button', title: loose ? 'Write about this frame instead' : name, disabled: !loose, onclick: () => { aim = { level: 'frame' }; drawRange(); drawTarget(); $('words').focus(); } }, el('span', { textContent: name }));
-  if (loose) chip.insertAdjacentHTML('beforeend', CROSS);
-  $('target').replaceChildren(chip);
+  const option = (name, on, to, className = '') => {
+    const b = el('button', { type: 'button', className, textContent: name, title: name, onclick: () => { aim = to; drawTarget(); $('words').focus(); } });
+    b.setAttribute('role', 'radio');
+    b.setAttribute('aria-checked', on);
+    return b;
+  };
+  $('target').replaceChildren(el('span', { textContent: 'About' }),
+    ...(T.total ? [option(closest, !part, near ?? { level: 'frame' }, 'near'), el('span', { textContent: 'or' })] : []),
+    ...[...wider].reverse().map((p) => option(p.parent ? p.text : 'Whole video', p === part, { level: p.id, ...(near && { was: near }) })));
+  drawRange();
+  drawEnds();
   paintCells();
   pad.draw();
+}
+
+/** A picture of it beside the words: the frame on screen, or only the boxed area. */
+function drawLook() {
+  const canvas = $('look').firstElementChild, wide = video.videoWidth, high = video.videoHeight;
+  if (canvas.hidden || !wide || !T.total) return;
+  const from = box ? [box.x * wide, box.y * high, Math.max(1, box.w * wide), Math.max(1, box.h * high)] : [0, 0, wide, high];
+  canvas.width = $('look').clientWidth * devicePixelRatio;
+  canvas.height = $('look').clientHeight * devicePixelRatio;
+  const fit = Math.min(canvas.width / from[2], canvas.height / from[3]), w = from[2] * fit, h = from[3] * fit;
+  canvas.getContext('2d').drawImage(video, ...from, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
+}
+/** For a stretch or a part, where it starts and where it ends. */
+let endsTimer;
+function drawEnds() {
+  const ends = aimedAt(), [canvas, ...images] = $('look').children;
+  $('look').hidden = !T.total || (!ends && !!partOf(aim.level));
+  canvas.hidden = !!ends;
+  for (const image of images) image.hidden = !ends;
+  clearTimeout(endsTimer);
+  if (!ends) return drawLook();
+  endsTimer = setTimeout(() => ends.forEach((f, i) => { // not for every step of a drag
+    const seg = segAt(f);
+    if (seg) set(images[i], 'src', new URL(`/thumb/${seg.id}/${seg.ver}/${f - seg.start}.jpg`, location).href);
+  }), images[0].src ? 120 : 0);
 }
 
 function showBox(next) {
   box = next;
   Object.assign($('box').style, { left: `${box.x * 100}%`, top: `${box.y * 100}%`, width: `${box.w * 100}%`, height: `${box.h * 100}%` });
-  $('box').hidden = false;
   drawTarget();
 }
-function clearBox() { if (!box) return; box = null; $('box').hidden = true; drawTarget(); }
+function clearBox() { if (!box) return; box = null; drawTarget(); }
 const pointIn = (e) => { const r = $('screen').getBoundingClientRect(); return { x: Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)), y: Math.max(0, Math.min(1, (e.clientY - r.top) / r.height)) }; };
 $('screen').addEventListener('pointerdown', (e) => {
   if (!T.total || e.button) return;
@@ -566,23 +612,35 @@ async function submit(send) {
   const body = { text, send };
   if (aim.level === 'frame' && T.total) Object.assign(body, { node: partAt(frame).id, frame: inClip(frame), region: box });
   else if (aim.level === 'range' && T.total) {
-    const [a, b] = [trail(partAt(aim.from).id), trail(partAt(aim.to).id)];
-    Object.assign(body, { node: a.findLast((p) => b.includes(p)).id, range: { from: inClip(aim.from), to: inClip(aim.to) } });
+    Object.assign(body, { node: shared(aim).at(-1).id, range: { from: inClip(aim.from), to: inClip(aim.to) } });
   } else body.node = aim.level === 'frame' ? 'video' : aim.level;
-  if (!(await post('/prompts', body))) return; // keep the words if it did not go through
+  const made = await post('/prompts', body);
+  if (!made) return; // keep the words if it did not go through
   $('words').value = '';
   clearBox();
   aim = { level: 'frame' };
-  drawRange();
   drawTarget();
+  landed = made.id;
+  land();
   if (send) told(); else if (!open) toast('Saved with the spec. Send it when you are ready.');
+}
+/** Show where the prompt you just wrote went. */
+let landed = null;
+function land() {
+  const note = open && notes.get(landed), page = $('page');
+  if (!note?.isConnected) return;
+  landed = null;
+  note.classList.add('fresh');
+  setTimeout(() => note.classList.remove('fresh'), 1500);
+  const top = note.getBoundingClientRect().top - page.getBoundingClientRect().top;
+  if (page.scrollHeight > page.clientHeight && (top < 20 || top + note.offsetHeight > page.clientHeight - 20)) page.scrollTop += top - page.clientHeight * 0.3;
 }
 const told = () => toast(V.agent === 'away' ? 'Sent. No agent is connected, so it waits until you run /videospec.' : 'Sent to the agent.');
 $('composer').onsubmit = (e) => { e.preventDefault(); submit(false); };
 $('send').onclick = () => submit(true);
 $('words').onkeydown = (e) => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(e.ctrlKey || e.metaKey); }
-  if (e.key === 'Escape') { if (!writing()) { aim = { level: 'frame' }; drawRange(); drawTarget(); } $('words').blur(); }
+  if (e.key === 'Escape') { if (!writing()) { aim = { level: 'frame' }; drawTarget(); } $('words').blur(); }
 };
 
 // ------------------------------------------------------------------ the spec
@@ -592,7 +650,7 @@ $('words').onkeydown = (e) => {
 let spec = null; // { text, at, read, settled }: the file as the server last said it is, see server.mjs
 let sending = null, saving, fresh = { lines: new Set(), until: 0 };
 let open = remembered('open', true);
-const pad = makePad($('pad'), { dress, typed: () => { clearTimeout(saving); saving = setTimeout(flush, 500); drawOutbox(); }, picked: (i) => { const p = partAtLine(i); if (p) choose(p.id, true); }, save: async (send) => { await flush(); if (send && spec.text !== spec.read) { await post('/send', { ids: [], spec: true }); told(); } } });
+const pad = makePad($('pad'), { dress, typed: () => { pointAt(-1); clearTimeout(saving); saving = setTimeout(flush, 500); drawOutbox(); }, picked: pointAt, save: async (send) => { await flush(); if (send && spec.text !== spec.read) { await post('/send', { ids: [], spec: true }); told(); } } });
 
 /** Save what has been typed. Resolves once nothing is left to save, or it could not be. */
 async function flush() {
@@ -694,13 +752,17 @@ function markWords(pairs) {
   CSS.highlights.set('removed', new Highlight(...removed.filter(Boolean)));
   CSS.highlights.set('added', new Highlight(...added.filter(Boolean)));
 }
+let pointed = -1; // the line the pencil is on: under the mouse, or clicked
+function pointAt(i) { pointed = i; placeAsk(); }
+$('page').addEventListener('pointermove', (e) => { const block = e.buttons ? null : e.target.closest?.('.ln'), i = block ? pad.indexOf(block) : -1; if (i >= 0 && i !== pointed) pointAt(i); });
+/** Clicking in the spec is for editing it. Only the pencil aims a prompt at a line. */
 function placeAsk() {
-  const p = V && partOf(aim.level), block = p && spec && pad.block(p === V.parts[0] && V.parts[1]?.line === p.line ? -1 : toScreen()(p.line));
+  const block = V && spec && pad.lines[pointed]?.trim() && partAtLine(pointed) && pad.block(pointed);
   $('ask').hidden = !block;
   if (block) $('ask').style.top = `${block.offsetTop + $('pad').offsetTop}px`;
 }
 $('ask').innerHTML = PENCIL;
-$('ask').onclick = () => $('words').focus();
+$('ask').onclick = () => { const p = partAtLine(pointed); if (p) choose(p.id, true); $('words').focus(); };
 /** Bring a part's line into view. */
 function reveal(id) {
   const p = V && spec && partOf(id);
@@ -715,12 +777,14 @@ const STATES = { sent: 'Sent. Waiting for the agent to pick it up.', seen: 'The 
 const changesList = (changes) => el('div', { className: 'changes' }, ...changes.map((c) => el(c.sign === '-' ? 'del' : 'ins', { textContent: c.text.trim() })));
 const island = (tag, name, ...kids) => { const n = el(tag, { className: name }, ...kids); n.contentEditable = 'false'; return n; };
 function whereOf(p) {
-  if (!p.frame && !p.range) return null;
-  const s = spot(p), text = p.range ? `${clock(s ? s.start : p.range.from.global)} to ${clock(s ? s.end : p.range.to.global + 1)}` : `Frame ${s ? s.start : p.frame.global}`;
-  return el('button', { className: 'where', type: 'button', onclick: () => visit(p) }, el('img', { src: p.still, alt: '' }), el('strong', { textContent: text }));
+  const s = spot(p), part = partOf(p.node), image = p.still ?? part?.thumb;
+  const [what, more] = p.range ? [`${clock(s ? s.start : p.range.from.global)} to ${clock(s ? s.end : p.range.to.global + 1)}`]
+    : p.frame ? [`Frame ${s ? s.start : p.frame.global}`, p.region && 'boxed area']
+    : !part ? ['A part no longer in the spec'] : part.direction ? [`Applies to ${part.reach}`] : [part.parent ? 'This whole part' : 'The whole video', s && `${brief(s.start)} to ${brief(s.end)}`];
+  return el('button', { className: 'where', type: 'button', title: 'Show it', onclick: () => visit(p) }, image ? el('img', { src: image, alt: '' }) : null, el('span', {}, el('strong', { textContent: what }), more ? el('small', { textContent: more }) : null));
 }
 function noteFor(p) {
-  const key = JSON.stringify([p.state, p.state === 'draft' ? '' : p.text, spot(p)]), had = notes.get(p.id);
+  const key = JSON.stringify([p.state, p.state === 'draft' ? '' : p.text, spot(p), p.still ? '' : partOf(p.node)?.thumb]), had = notes.get(p.id);
   if (had?.key === key) return had;
   const note = island('div', `note ${p.state}`, whereOf(p));
   note.key = key;
@@ -734,6 +798,7 @@ function noteFor(p) {
   notes.set(p.id, note);
   return note;
 }
+const brief = (f) => clock(f).replace(/\.00$/, '');
 /** Finished prompts of a line fold into one row, so they never bury the spec. */
 function pileFor(node, list) {
   const key = JSON.stringify(list.map((p) => [p.id, p.reply, p.spec, spot(p)])), had = piles.get(node);
@@ -752,11 +817,12 @@ function pileFor(node, list) {
 function visit(p) {
   const s = spot(p);
   following = true;
-  if (!s) { if (partOf(p.node)?.direction) choose(p.node); else toast('That part is not in the video right now.'); return; }
-  if (p.frame || p.range) aim = { level: 'frame' };
+  if (!p.frame && !p.range && partOf(p.node)) { clearBox(); return choose(p.node); }
+  if (!s) return toast('That part is not in the video right now.');
+  aim = { level: 'frame' };
   goto(s.start);
   clearBox();
-  if (p.range) choosing(s.start, s.end - 1); else { drawRange(); drawTarget(); }
+  if (p.range) choosing(s.start, s.end - 1); else drawTarget();
   if (p.region) showBox(p.region); // what it was about, and what the next prompt is about unless you move on
 }
 
@@ -796,22 +862,72 @@ $('edge').addEventListener('pointerup', () => { remember('width', $('spec').offs
 
 // ------------------------------------------------------------------ full quality render
 
-let scope = 'video';
+const KINDS = {
+  mp4: ['MP4', 'Plays everywhere.'],
+  h265: ['MP4 (H.265)', 'Smaller than a normal MP4 for the same look. Older devices may not play it.'],
+  webm: ['WebM', 'Small, and made for websites.'],
+  mov: ['MOV (ProRes)', 'Large, for editing software. It will not play in a browser.'],
+  gif: ['GIF', 'Loops, with no sound. It gets big fast, so keep it short and small.'],
+  png: ['PNG images', 'A folder with every frame as an image, and the sound as a WAV file.'],
+};
+const LEVELS = { best: 'Best', balanced: 'Balanced', small: 'Small file', under: 'Under a file size' };
+const want = { scope: 'video', format: 'mp4', fps: null, quality: 'best', sound: true }; // as you left it, until the page is reloaded
 const radio = (name, value, text, checked, onchange) => el('label', { title: text }, el('input', { type: 'radio', name, value, checked, onchange }), text);
 const picked = (name) => Number(document.querySelector(`[name=${name}]:checked`).value);
 const choices = (id, name, values, now, text = String) => $(id).replaceChildren($(id).firstElementChild, ...[...new Set([...values, now])].sort((x, y) => x - y).map((v) => radio(name, v, text(v), v === now)));
 const sizes = (id, name, values, now) => choices(id, name, values, now, (h) => (h === 2160 ? '4K' : `${h}p`));
+/** Seconds or minutes:seconds, as a frame. */
+const frameOf = (text) => { const s = text.trim().split(':').reduce((n, part) => n * 60 + Number(part || NaN), 0); return Number.isFinite(s) ? Math.max(0, Math.min(T.total, Math.round(s * V.fps))) : null; };
+let stretch = null; // [from, to) for "part of it"
+function options() {
+  const part = want.scope !== 'span' && partOf(want.scope), [from, to] = part ? [part.start, part.end] : stretch, fps = want.fps ?? V.fps, plain = ['gif', 'png'].includes(want.format);
+  return { height: picked('height'), fps, format: want.format, ...(part && !part.inside ? { id: part.id } : { from, to }), frames: Math.round((to * fps) / V.fps) - Math.round((from * fps) / V.fps),
+    ...(want.format === 'png' ? {} : want.quality === 'under' ? { under: Number($('megabytes').value) } : { quality: want.quality }), sound: want.sound || plain };
+}
+/** Show only the choices that mean something for this file, and what will come out. */
+function drawOptions() {
+  if (!T.total) return;
+  if (want.format === 'gif' && (want.fps ?? V.fps) > 50) { want.fps = V.fps > 50 ? 30 : V.fps; document.querySelector(`[name=rate][value="${want.fps}"]`).checked = true; }
+  if (want.quality === 'under' && ['gif', 'mov'].includes(want.format)) { want.quality = 'best'; document.querySelector('[name=quality][value=best]').checked = true; }
+  for (const input of document.querySelectorAll('[name=rate]')) input.parentNode.hidden = want.format === 'gif' && Number(input.value) > 50;
+  document.querySelector('[name=quality][value=under]').parentNode.hidden = ['gif', 'mov'].includes(want.format);
+  $('span').hidden = want.scope !== 'span';
+  $('qualities').hidden = want.format === 'png';
+  $('under').hidden = want.quality !== 'under' || want.format === 'png';
+  $('hearing').hidden = !V.timeline.audio || want.format === 'gif';
+  $('kind-note').textContent = KINDS[want.format][1];
+  $('span-from').value = clock(stretch[0]);
+  $('span-to').value = clock(stretch[1]);
+  const o = options(), k = o.height / Math.min(...V.size), [w, h] = V.size.map((n) => Math.round((n * k) / 2) * 2), s = o.frames / o.fps;
+  const changing = V.parts.some((p) => p.job || p.stale || p.sound?.stale);
+  $('render-note').textContent = `${w} × ${h}, ${s < 60 ? `${Number(s.toFixed(2))} seconds` : clock((o.frames * V.fps) / o.fps).split('.')[0]}, ${o.frames.toLocaleString()} frames.${want.scope === 'span' ? ' The parts it touches are rendered whole, then cut.' : ''}${changing ? ' Some parts are still changing. This uses each one as it is now.' : ''}`;
+  $('start-render').disabled = !(o.frames > 0) || ('under' in o && !(o.under > 0));
+}
 $('open-render').onclick = () => {
-  sizes('heights', 'height', [720, 1080, 1440, 2160], V.full);
-  const here = T.total ? trail(partAt(frame)?.id).filter((p) => p.clip || p.id !== 'video') : [];
-  scope = 'video';
-  $('scope').replaceChildren($('scope').firstElementChild, radio('scope', 'video', 'Whole video', true, () => (scope = 'video')), ...here.filter((p) => p.start !== undefined && !p.inside).map((p) => radio('scope', p.id, p.text, false, () => (scope = p.id))));
-  $('render-note').textContent = !T.total ? 'Nothing has been rendered yet.' : V.parts.some((p) => p.job || p.stale || p.sound?.stale) ? 'Some parts are still changing. This uses each part as it is now.' : 'It opens here when it is done, and is saved to the renders folder next to your spec.';
-  $('start-render').disabled = !T.total;
+  if (!T.total) return;
+  const here = trail(partAt(frame)?.id).filter((p) => p.parent && p.start !== undefined), near = aim.level === 'range' ? aim : aim.was, one = partAt(frame);
+  stretch = near ? [near.from, near.to + 1] : [one.start, one.end];
+  want.scope = near ? 'span' : 'video'; // you have just chosen it, so that is likely what you want
+  want.fps ??= V.fps;
+  const list = (id, name, entries, now, then) => $(id).replaceChildren($(id).firstElementChild, ...entries.map(([value, text]) => radio(name, value, text, value === now, () => { then(value); drawOptions(); })));
+  list('scope', 'scope', [['video', 'Whole video'], ...here.map((p) => [p.id, p.text]), ['span', 'A time range']], want.scope, (v) => { want.scope = v; });
+  list('kinds', 'kind', V.formats.map((f) => [f, KINDS[f][0]]), want.format, (v) => { want.format = v; });
+  list('rates', 'rate', [...new Set([12, 24, 30, 60, V.fps])].sort((x, y) => x - y).map((n) => [n, n === V.fps ? `${n}, as made` : String(n)]), want.fps, (v) => { want.fps = v; });
+  list('qualities', 'quality', Object.entries(LEVELS), want.quality, (v) => { want.quality = v; });
+  list('hearing', 'hearing', [[true, 'On'], [false, 'Off']], want.sound, (v) => { want.sound = v; });
+  sizes('heights', 'height', [480, 720, 1080, 1440, 2160], V.full);
+  drawOptions();
   $('render-dialog').showModal();
 };
+$('heights').onchange = drawOptions;
+$('megabytes').oninput = drawOptions;
+for (const [i, id] of ['span-from', 'span-to'].entries()) {
+  $(id).onfocus = () => $(id).select();
+  $(id).onchange = () => { const f = frameOf($(id).value); if (f !== null) stretch[i] = f; if (stretch[0] >= stretch[1]) stretch[1 - i] = i ? Math.max(0, f - 1) : Math.min(T.total, f + 1); if (stretch[0] >= stretch[1]) stretch[0] = stretch[1] - 1; drawOptions(); };
+}
+$('render-dialog').onkeydown = (e) => { if (e.key === 'Enter' && e.target.matches('#span input, #megabytes')) { e.preventDefault(); e.target.blur(); } }; // not Close, the first button
 $('render-dialog').onclose = () => {
-  if ($('render-dialog').returnValue === 'go') { asked = true; askedAfter = V.final?.stamp; post('/final', { height: picked('height'), id: scope }).then((ok) => { asked &&= !!ok; }); }
+  if ($('render-dialog').returnValue === 'go') { const { frames, ...o } = options(); asked = true; askedAfter = V.final?.stamp; post('/final', o).then((ok) => { asked &&= !!ok; }); }
   $('render-dialog').returnValue = '';
 };
 
@@ -820,7 +936,7 @@ const percent = (f) => (f.progress ? `, ${Math.round(f.progress * 100)}%` : '');
 const busyTyping = () => (document.activeElement === $('words') && writing()) || $('spec').contains(document.activeElement) || !!document.querySelector('dialog[open]');
 function drawFinal() {
   const f = V.final, view = $('render-view');
-  $('open-render').disabled = $('render-frame').disabled = f?.state === 'rendering';
+  $('open-render').disabled = $('render-frame').disabled = f?.state === 'rendering' || !V.timeline.total;
   if (asked && f && f.state !== 'rendering' && f.stamp !== askedAfter) {
     asked = false;
     if (f.state === 'done' && !busyTyping()) showRender();
@@ -839,30 +955,34 @@ $('render-frame').onclick = async () => {
   if (!(await post('/frame', { height: V.full, ...inClip(frame) }))) { V.final = null; $('render-view').close(); }
 };
 
+/** Files a browser has no way to show. */
+const UNSEEN = { mov: 'ProRes does not play in a browser. Open it in your editing software.', png: 'Every frame is an image of its own, in one folder.' };
+const weight = (bytes) => (bytes < 1e6 ? `${Math.max(1, Math.round(bytes / 1e3))} KB` : bytes < 1e9 ? `${(bytes / 1e6).toFixed(1)} MB` : `${(bytes / 1e9).toFixed(2)} GB`);
 /** Renders open over the page, so it is plain that this is the finished picture and not the preview. */
 function showRender() {
   pause();
   const before = $('render-before');
   [before.width, before.height] = [video.videoWidth || 16, video.videoHeight || 9];
-  if (V.final.state === 'rendering') before.getContext('2d').drawImage(video, 0, 0);
+  if (V.final.state === 'rendering' || UNSEEN[V.final.format]) before.getContext('2d').drawImage(video, 0, 0);
   if (!$('render-view').open) $('render-view').showModal();
   drawRender();
 }
 function drawRender() {
   const f = V.final, view = $('render-view');
   if (!f) return view.close(); // cancelled
-  const still = f.frame !== undefined, done = f.state === 'done', image = $('render-image'), film = $('render-video');
+  const still = f.frame !== undefined, done = f.state === 'done', unseen = done && UNSEEN[f.format], image = $('render-image'), film = $('render-video');
   view.style.setProperty('--of', f.size ? f.size.width / f.size.height : V.size[0] / V.size[1]);
   set($('render-name'), 'textContent', done ? `Full quality render: ${still ? f.title.toLowerCase() : f.title}` : f.state === 'failed' ? 'The render failed' : `Rendering ${still ? f.title.toLowerCase() : f.title}`);
-  set($('render-file'), 'textContent', done ? `${f.size ? `${f.size.width} × ${f.size.height}, ` : ''}saved as renders/${f.file}` : `${f.height}p${percent(f)}`);
+  set($('render-file'), 'textContent', done ? [f.size && `${f.size.width} × ${f.size.height}`, f.frames && `${f.size.fps} frames a second`, f.bytes && weight(f.bytes), `saved as renders/${f.file}`, f.small?.length && `scaled up from a smaller file: ${f.small.map((id) => partOf(id)?.text ?? id).join(', ')}`].filter(Boolean).join(', ') : `${f.height}p${percent(f)}`);
+  $('render-reveal').hidden = !done;
   $('render-file').title = f.path ?? '';
   $('render-cancel').hidden = f.state !== 'rendering';
-  $('render-before').hidden = done && !still; // under a frame until it has loaded
-  set($('render-wait'), 'textContent', f.state === 'failed' ? f.error : f.whole ? `This part can only be rendered whole, so this takes all ${f.whole} of its frames. You can close this and carry on.` : '');
+  $('render-before').hidden = done && !still && !unseen; // under a frame until it has loaded
+  set($('render-wait'), 'textContent', unseen || (f.state === 'failed' ? f.error : f.whole ? `This part can only be rendered whole, so this takes all ${f.whole} of its frames. You can close this and carry on.` : ''));
   $('render-wait').hidden = !$('render-wait').textContent;
   $('render-bar').hidden = f.state !== 'rendering';
   $('render-bar').style.transform = `scaleX(${f.progress || 0.02})`;
-  const src = done ? `/renders/${encodeURIComponent(f.file)}?${f.stamp}` : null, [on, off] = still ? [image, film] : [film, image];
+  const src = done && !unseen ? `/renders/${encodeURIComponent(f.file)}?${f.stamp}` : null, [on, off] = still || f.format === 'gif' ? [image, film] : [film, image];
   off.hidden = true;
   off.removeAttribute('src');
   if (!src) { on.hidden = true; on.removeAttribute('src'); return; }
@@ -870,11 +990,18 @@ function drawRender() {
   on.hidden = false;
   on.src = src;
   $('render-stage').classList.remove('close');
-  on.onerror = () => { if (on.getAttribute('src') !== src) return; on.hidden = true; $('render-wait').hidden = false; $('render-wait').textContent = 'The file is not in the renders folder any more.'; };
-  if (!still) { film.muted = muted; film.focus(); film.play().catch(() => {}); }
+  on.onerror = async () => {
+    const there = (await fetch(src, { method: 'HEAD' }).catch(() => null))?.ok;
+    if (on.getAttribute('src') !== src) return;
+    on.hidden = true;
+    $('render-wait').hidden = false;
+    $('render-wait').textContent = there ? 'This browser cannot play this kind of file. It is saved, and other players can.' : 'The file is not in the renders folder any more.';
+  };
+  if (on === film) { film.muted = muted; film.focus(); film.play().catch(() => {}); }
 }
 $('render-close').onclick = () => $('render-view').close();
 $('render-cancel').onclick = () => post('/cancel');
+$('render-reveal').onclick = () => post('/reveal');
 $('render-view').addEventListener('click', (e) => { if (e.target === $('render-view')) $('render-view').close(); }); // outside it
 $('render-view').onclose = () => {
   const film = $('render-video'), f = V.final, at = film.currentTime;
@@ -922,23 +1049,24 @@ const SPEEDS = [0.1, 0.25, 0.5, 1, 2];
 function setSpeed(s) {
   speed = s;
   video.playbackRate = s;
-  for (const button of $('speeds').children) button.setAttribute('aria-checked', Number(button.value) === s);
+  $('speed').value = s;
 }
-$('speeds').append(...SPEEDS.map((s) => { const button = el('button', { type: 'button', value: s, textContent: `${s}×`, onclick: () => setSpeed(s) }); button.setAttribute('role', 'radio'); return button; }));
+$('speed').append(...SPEEDS.map((s) => el('option', { value: s, textContent: `${s}×` })));
+$('speed').onchange = () => { setSpeed(Number($('speed').value)); $('speed').blur(); }; // so space plays again
 setSpeed(1);
 $('sound').onclick = () => { muted = !muted; a.muted = b.muted = muted; $('sound').classList.toggle('off', muted); $('sound').setAttribute('aria-label', muted ? 'Unmute' : 'Mute'); };
 
 document.addEventListener('keydown', (e) => {
   if (document.querySelector('dialog[open]')) return;
   if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b') { e.preventDefault(); setOpen(!open); return; }
-  if (e.target.matches('input, textarea, [contenteditable]') || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.target.matches('input, textarea, select, [contenteditable]') || e.ctrlKey || e.metaKey || e.altKey) return;
   const step = e.shiftKey ? 10 : 1;
   if (e.key === 'ArrowLeft') stepTo(frame - step);
   else if (e.key === 'ArrowRight') stepTo(frame + step);
   else if (e.key === ' ' && !e.target.matches('button, summary')) $('play').onclick();
   else if (e.key === '+' || e.key === '=') zoomBy(1.6);
   else if (e.key === '-') zoomBy(1 / 1.6);
-  else if (e.key === 'Escape') { aim = { level: 'frame' }; clearBox(); drawRange(); drawTarget(); }
+  else if (e.key === 'Escape') { aim = { level: 'frame' }; clearBox(); drawTarget(); }
   else return;
   e.preventDefault();
 });
@@ -965,6 +1093,7 @@ function draw() {
   drawPlayer();
   drawTimeline();
   pad.draw();
+  land();
   drawOutbox();
 }
 setOpen(open);

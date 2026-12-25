@@ -39,6 +39,22 @@ export async function checkTools() {
   for (const tool of [FFMPEG, FFPROBE]) await run([tool, '-version']).catch(() => { throw new Error(`${tool} was not found. Install ffmpeg and make sure it is on PATH.`); });
 }
 
+/** What a finished video can be saved as. `crf` and `profile` go from best to smallest. */
+export const FORMATS = {
+  mp4: { ext: 'mp4', name: 'H.264', codec: 'libx264', crf: [15, 20, 26], args: ['-preset', 'slow', '-pix_fmt', 'yuv420p', '-movflags', '+faststart'], sound: 'aac' },
+  h265: { ext: 'mp4', name: 'H.265', codec: 'libx265', crf: [18, 23, 29], args: ['-preset', 'medium', '-pix_fmt', 'yuv420p', '-tag:v', 'hvc1', '-movflags', '+faststart'], sound: 'aac' },
+  webm: { ext: 'webm', name: 'WebM', codec: 'libvpx-vp9', crf: [20, 30, 38], args: ['-pix_fmt', 'yuv420p', '-deadline', 'good', '-cpu-used', '3', '-row-mt', '1', '-tile-columns', '2'], sound: 'libopus' },
+  mov: { ext: 'mov', name: 'ProRes', codec: 'prores_ks', profile: [3, 2, 1], args: ['-pix_fmt', 'yuv422p10le', '-vendor', 'apl0'], sound: 'pcm_s16le' },
+  gif: { ext: 'gif', name: 'GIF', codec: 'gif' },
+  png: { ext: null, name: 'PNG', codec: 'png' },
+};
+export const QUALITIES = ['best', 'balanced', 'small'];
+/** The formats this ffmpeg can make. */
+export async function formats() {
+  const list = await run([FFMPEG, '-hide_banner', '-encoders']);
+  return Object.keys(FORMATS).filter((f) => new RegExp(`^ [VA.]\\S+ ${FORMATS[f].codec} `, 'm').test(list));
+}
+
 async function probe(file) {
   const out = await run([FFPROBE, '-v', 'error', '-show_entries', 'stream=codec_type,nb_frames,width,height', '-of', 'json', file]);
   const streams = JSON.parse(out).streams ?? [];
@@ -57,21 +73,22 @@ export async function picture(source, frame, out, { signal, ...size }) {
 /**
  * Bring whatever a render command produced to one common format, so parts can be joined without
  * re-encoding and every frame number is exact. Writes <base>.mp4 (picture) and <base>.wav (sound).
- * `sound` is where its sound is, when that is another file.
+ * `sound` is where its sound is, when that is another file. For a finished video, `crf` is how good, and
+ * `cut` holds it to exactly the frames it should have: `frames` of them from `skip`, the last one held if it runs out.
  */
-export async function ingest(source, base, { width, height, fps, final = false, sound: heard, signal }) {
+export async function ingest(source, base, { width, height, fps, crf, cut, sound: heard, signal }) {
   const { video, audio } = await probe(source).catch(() => { throw new Error(`The command finished but ${source} is not a readable video.`); });
   if (!video) throw new Error(`${source} has no picture in it.`);
-  const fit = `${fitted({ width, height, fps }, ':out_color_matrix=bt709:out_range=tv')},format=yuv420p`;
+  const fit = `${fitted({ width, height, fps }, ':out_color_matrix=bt709:out_range=tv')},format=yuv420p${cut ? `,tpad=stop=${cut.skip + cut.frames}:stop_mode=clone,trim=start_frame=${cut.skip}:end_frame=${cut.skip + cut.frames},setpts=PTS-STARTPTS` : ''}`;
   // The preview is all keyframes: stepping backwards is as quick as forwards.
-  const encode = final ? ['-preset', 'slow', '-crf', '15', '-g', String(fps * 2)] : ['-preset', 'veryfast', '-crf', '19', '-g', '1'];
+  const encode = crf !== undefined ? ['-preset', crf < 10 ? 'veryfast' : 'slow', '-crf', String(crf), '-g', String(fps * 2)] : ['-preset', 'veryfast', '-crf', '19', '-g', '1'];
   await ffmpeg(['-i', source, '-map', '0:v:0', '-vf', fit, '-c:v', 'libx264', ...encode, '-bf', '0',
     '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-video_track_timescale', String(fps * 512), `${base}.mp4`], { signal });
   const frames = Number((await probe(`${base}.mp4`)).video?.nb_frames);
   if (!frames) throw new Error(`${source} has no frames in it.`);
 
   const samples = Math.round((frames * RATE) / fps);
-  const sound = audio || heard ? ['-i', heard ?? source, '-map', '0:a:0', '-af', `aresample=${RATE},apad=whole_len=${samples},atrim=end_sample=${samples}`]
+  const sound = audio || heard ? ['-i', heard ?? source, '-map', '0:a:0', '-af', `aresample=${RATE},${cut?.skip ? `atrim=start=${cut.skip / fps},asetpts=PTS-STARTPTS,` : ''}apad=whole_len=${samples},atrim=end_sample=${samples}`]
     : ['-f', 'lavfi', '-i', `anullsrc=r=${RATE}:cl=stereo`, '-af', `atrim=end_sample=${samples}`];
   await ffmpeg([...sound, '-ar', String(RATE), '-ac', '2', '-c:a', 'pcm_s16le', `${base}.wav`], { signal });
   return { frames, audio, source: { width: video.width, height: video.height } };
@@ -79,8 +96,8 @@ export async function ingest(source, base, { width, height, fps, final = false, 
 
 const quote = (file) => `file '${file.replaceAll('\\', '/').replaceAll("'", "'\\''")}'`;
 
-/** Join ingested parts, in order, into one file, with `sounds` laid over them: [{ file, seconds, from, to }], in seconds of the result. */
-export async function join(bases, out, { silent, sounds: beds = [], signal }) {
+/** Join ingested parts, in order, into one file, with `sounds` laid over them: [{ file, seconds, from, to }], in seconds of the result. A `master` is to be encoded again, so its sound stays as it is. */
+export async function join(bases, out, { silent, sounds: beds = [], master, signal }) {
   const list = `${out}.txt`, sounds = `${out}.wav.txt`;
   await fs.writeFile(list, bases.map((b) => quote(`${b}.mp4`)).join('\n'));
   await fs.writeFile(sounds, bases.map((b) => quote(`${b}.wav`)).join('\n'));
@@ -96,10 +113,57 @@ export async function join(bases, out, { silent, sounds: beds = [], signal }) {
       });
       sound.push('-filter_complex', `${laid.join(';')};[1:a]${beds.map((_, i) => `[s${i}]`).join('')}amix=inputs=${beds.length + 1}:duration=first:normalize=0,alimiter=limit=0.97:level=false:latency=1[a]`, '-map', '[a]');
     } else sound.push('-map', '1:a');
-    sound.push('-c:a', 'aac', '-b:a', '256k');
+    sound.push(...(master ? ['-c:a', 'pcm_s16le'] : ['-c:a', 'aac', '-b:a', '256k']));
   }
-  await ffmpeg([...inputs, '-map', '0:v', ...sound, '-c:v', 'copy', '-movflags', '+faststart', out], { signal });
+  await ffmpeg([...inputs, '-map', '0:v', ...sound, '-c:v', 'copy', ...(master ? [] : ['-movflags', '+faststart']), out], { signal });
   await Promise.all([fs.rm(list, { force: true }), fs.rm(sounds, { force: true })]);
+}
+
+/**
+ * Save a joined video in another format. `level` is 0 for best, up to 2 for smallest; `under` is a size in
+ * bytes to stay below instead. `dir` is for working files. For PNG, `out` is a folder.
+ */
+export async function encode(master, out, { format, level = 0, under, frames, fps, silent, dir, onProgress, signal }) {
+  const { codec, crf, profile, args = [], sound } = FORMATS[format];
+  let passes = 1, pass = 0;
+  // Names in `dir` are relative: the encoders read these options themselves and trip over a drive's colon.
+  const go = async (list, cwd = dir) => {
+    const at = pass++;
+    await ffmpeg(['-progress', 'pipe:1', '-nostats', ...list], { cwd, signal, onText: (s) => { const m = [...s.matchAll(/^frame=\s*(\d+)/gm)].pop(); if (m) onProgress?.(Math.min(1, (at + Math.min(1, m[1] / frames)) / passes)); } })
+      .catch((e) => { throw new Error(e.message.replace(/^\w+=.*\r?\n?/gm, '').trim() || 'ffmpeg could not write that format.'); });
+  };
+  if (format === 'png') {
+    await go(['-i', master, '-map', '0:v:0', '-start_number', '1', '%05d.png'], out);
+    if (!silent) await ffmpeg(['-i', master, '-map', '0:a:0', '-c:a', 'pcm_s16le', 'sound.wav'], { cwd: out, signal });
+    return;
+  }
+  if (format === 'gif') { // its colours first, from the whole video, so nothing has to be held in memory
+    passes = 2;
+    await go(['-i', master, '-vf', `palettegen=max_colors=${[256, 256, 96][level]}:stats_mode=diff`, '-update', '1', 'palette.png']);
+    await go(['-i', master, '-i', 'palette.png', '-lavfi', `paletteuse=dither=${['sierra2_4a', 'bayer:bayer_scale=3', 'bayer:bayer_scale=5'][level]}:diff_mode=rectangle`, '-loop', '0', out]);
+    return;
+  }
+  const seconds = frames / fps, voice = silent ? 0 : under ? Math.min(128e3, (under * 8 * 0.15) / seconds) : 0;
+  const heard = silent ? ['-an'] : ['-map', '0:a:0', '-c:a', sound, ...(sound === 'pcm_s16le' ? [] : ['-b:a', String(Math.round(voice || (sound === 'aac' ? 256e3 : 160e3)))])];
+  const video = ['-i', master, '-map', '0:v:0', '-c:v', codec, ...args, '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709'];
+  const quiet = codec === 'libx265' ? ['log-level=error'] : [];
+  const extra = (...more) => (quiet.length ? ['-x265-params', [...quiet, ...more].join(':')] : []);
+  if (!under) {
+    await go([...video, ...(profile ? ['-profile:v', String(profile[level])] : ['-crf', String(crf[level]), ...(codec === 'libvpx-vp9' ? ['-b:v', '0'] : [])]), ...extra(), ...heard, out]);
+    return;
+  }
+  // Twice over: once to see where the detail is, once to spend the bytes there. Again with less if it still came out too big.
+  let rate = ((under * 8 * 0.97) / seconds) - voice;
+  for (let tries = 0; ; tries++) {
+    passes = tries * 2 + 2;
+    const step = (n) => ['-b:v', String(Math.round(rate)), ...(codec === 'libx265' ? extra(`pass=${n}`, 'stats=passes') : ['-pass', String(n), '-passlogfile', 'passes'])];
+    await go([...video, ...step(1), '-an', '-f', 'null', '-']);
+    await go([...video, ...step(2), ...heard, out]);
+    const { size } = await fs.stat(out);
+    if (size <= under) return;
+    if (tries === 3) throw new Error(`It does not fit: the smallest it came out was ${(size / 1e6).toFixed(1)} MB. Try a smaller size or fewer frames a second.`);
+    rate *= (under / size) * 0.95;
+  }
 }
 
 /** One exact frame as an image, optionally with the human's box drawn on it. */
