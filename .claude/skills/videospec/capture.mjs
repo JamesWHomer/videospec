@@ -180,5 +180,5 @@ try {
   await new Promise((r) => setTimeout(r, 300));
 }
 files.close();
-fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+await fs.promises.rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => {}); // the browser may hold it a little longer; what was captured is no worse for it
 process.exit(code);

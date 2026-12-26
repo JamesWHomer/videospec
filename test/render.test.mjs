@@ -35,7 +35,7 @@ const near = (a, b, m) => assert.ok(Math.abs(a - b) <= 2, `${m ?? ''} got ${a}, 
 before(async () => { fs.writeFileSync(spec, '- opening\n- middle\n  - inner one\n  - inner two\n- end\n'); await open();
   await Promise.all([cli('render', 'opening', ...clip(100, 0.7)), cli('render', 'middle', ...clip(40, 1, true)), cli('render', 'end', ...clip(20, 0.5))]);
 });
-after(async () => { await close(); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); });
+after(async () => { await close(); await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); });
 
 const last = async () => { await settle(); return state().final; }; // saved a moment after the command returns
 
@@ -70,6 +70,22 @@ test('a finished video can be a stretch, at another frame rate, as any kind of f
   const folder = (await last()).path;
   assert.deepEqual([fs.readdirSync(folder).length, fs.existsSync(path.join(folder, 'sound.wav'))], [31, true]);
   near(grey(path.join(folder, '00023.png'), 0), 40 + 4);
+});
+
+test('it learns how long full quality takes, from one frame or from a whole render', async () => {
+  const one = path.join(dir, 'one.mjs'); // half a second to begin, then a quarter of a second a frame
+  fs.writeFileSync(one, `import { execFileSync } from 'node:child_process';
+const [out, frame, size, fps] = process.argv.slice(2), nap = (ms) => new Promise((r) => setTimeout(r, ms)), n = frame === 'all' ? 6 : 1;
+await nap(500); console.log('0%'); for (let i = 0; i < n; i++) { await nap(250); console.log(Math.round(100 * (i + 1) / n) + '%'); }
+execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=gray:s=' + size + ':r=' + fps + ':d=' + n / fps, ...(frame === 'all' ? ['-pix_fmt', 'yuv420p'] : ['-frames:v', '1']), out]);`);
+  assert.equal((await cli('render', 'end', '--', 'node', one, '{out}', '{frame}', '{width}x{height}', '{fps}')).code, 0);
+  const before = await cli('time', 'end'); await settle();
+  assert.match(before.text, /end: 0\.\d s a frame at 1080x1920/);
+  const { ms, area } = state().pace.end;
+  assert.equal(area, 1080 * 1920); assert.ok(ms >= 200 && ms < 900, `${ms} ms, without the half second it takes to begin`);
+  assert.match((await cli('time', 'opening')).text, /cannot make one frame alone/);
+  await cli('final', '360', 'end'); await settle();
+  assert.equal(state().pace.end.area, 360 * 640); assert.ok(state().pace.end.ms < 900);
 });
 
 test('a finished video stays under the size asked for, and wrong options say so', async () => {

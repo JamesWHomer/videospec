@@ -66,7 +66,7 @@ before(async () => {
   for (const [name, hz, seconds] of [['music', 400, 6], ['other', 900, 6], ['kettle', 1500, 1]]) ff('-f', 'lavfi', '-i', `sine=${hz}:d=${seconds},volume=2`, `${name}.wav`);
   await open();
 });
-after(async () => { await new Promise((r) => { server.once('exit', r); server.kill(); }); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); });
+after(async () => { await new Promise((r) => { server.once('exit', r); server.kill(); }); await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); });
 
 test('nothing counts as a scene until the agent has sorted the spec', async () => {
   assert.deepEqual(unsorted(await now()), ['overview', 'style', 'sound', 'scenes', 'wakes-up', 'makes-tea', 'sleeps']);
@@ -188,15 +188,16 @@ test('a page can make its own sound, on the frame it happens', async (t) => {
   }
 
   // The app asks our renderer for just the frame, even when the kept command does not mention it.
-  await cli('render', 'makes-tea', '--', process.execPath, path.join(SKILL, 'capture.mjs'), 'page.html', '--out', '{out}', '--width', '{width}', '--height', '{height}', '--fps', '{fps}', '--quality', '{quality}');
+  const drew = await cli('render', 'makes-tea', '--', process.execPath, path.join(SKILL, 'capture.mjs'), 'page.html', '--out', '{out}', '--width', '{width}', '--height', '{height}', '--fps', '{fps}', '--quality', '{quality}');
+  assert.equal(drew.code, 0, drew.text);
   await settle();
   const { port } = info();
   await fetch(`http://127.0.0.1:${port}/frame`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ height: 360, clip: 'makes-tea', local: 20 }) });
-  let frame;
-  for (let i = 0; i < 100 && !(frame && frame.state !== 'rendering'); i++) { await settle(100); frame = JSON.parse(fs.readFileSync(path.join(data, 'state.json'), 'utf8')).frame; }
-  assert.equal(frame.state, 'done', frame.error);
-  assert.equal(frame.whole, undefined);
-  assert.ok(ff('-i', frame.path, '-vf', 'scale=1:1', '-pix_fmt', 'gray', '-f', 'rawvideo', '-')[0] > 200);
+  let shot;
+  for (let i = 0; i < 100 && shot?.state !== 'done'; i++) { await settle(100); [shot] = Object.values(JSON.parse(fs.readFileSync(path.join(data, 'state.json'), 'utf8')).shots); }
+  assert.equal(shot.state, 'done');
+  assert.equal(shot.whole, undefined);
+  assert.ok(ff('-i', shot.path, '-vf', 'scale=1:1', '-pix_fmt', 'gray', '-f', 'rawvideo', '-')[0] > 200);
 });
 
 test('a new section stays off the timeline until the agent says what it is', async () => {

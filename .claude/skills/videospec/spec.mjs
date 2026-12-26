@@ -1,5 +1,9 @@
 // The spec is any markdown file. This turns it into a tree and keeps each part's id
 // stable while the human edits, so nothing has to be written into the spec itself.
+import path from 'node:path';
+
+/** Where everything is kept that belongs to a spec. */
+export const dataDir = (spec) => path.join(path.dirname(spec), '.videospec', path.basename(spec, path.extname(spec)));
 
 const HEADING = /^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$/;
 const ITEM = /^(\s*)(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(.*)$/;

@@ -1,7 +1,6 @@
 // Everything that touches ffmpeg or runs a render command.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
-import { freeze } from './freeze.mjs';
 
 const FFMPEG = process.env.FFMPEG || 'ffmpeg';
 const FFPROBE = process.env.FFPROBE || 'ffprobe';
@@ -9,41 +8,24 @@ const RATE = 48000;
 
 function killTree(child) {
   if (process.platform === 'win32') spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
-  else { child.kill('SIGTERM'); child.kill('SIGCONT'); } // a paused one has to go on to end
-}
-
-const going = new Map(); // what renders are running: each process, and the signal of the render it is for
-let held = null; // while paused: the signals of those renders, and when that is over
-
-/** Freeze these renders, given by their signals, and hold back whatever they would start next. Resolves with how to let them go on. */
-export async function pause(signals) {
-  const hold = (held = { signals: new Set(signals) });
-  hold.over = new Promise((r) => { hold.end = r; });
-  const go = () => { held = null; hold.end(); };
-  const pids = [...going].filter(([child, signal]) => child.pid && hold.signals.has(signal)).map(([child]) => child.pid);
-  try {
-    const release = pids.length ? await freeze(pids) : null;
-    return async () => { await release?.(); go(); };
-  } catch (e) { go(); throw e; }
+  else { child.kill('SIGTERM'); child.kill('SIGCONT'); } // a held one only ends when it goes on
 }
 
 /** Run a command (argv array, or one string for the shell). Resolves with its output; rejects with the end of it. */
-export async function run(command, { cwd, onText, signal } = {}) {
-  if (signal && held?.signals.has(signal)) await Promise.race([held.over, new Promise((r) => { if (signal.aborted) r(); else signal.addEventListener('abort', r, { once: true }); })]);
+export function run(command, { cwd, onText, signal, started } = {}) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(new Error('Cancelled'));
     const shell = typeof command === 'string';
     const child = spawn(shell ? command : command[0], shell ? [] : command.slice(1), { cwd, shell, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    if (signal) going.set(child, signal);
+    started?.(child);
     let out = '';
     const take = (chunk) => { const s = chunk.toString(); out = (out + s).slice(-20000); onText?.(s); };
     child.stdout.on('data', take);
     child.stderr.on('data', take);
     const stop = () => killTree(child);
     signal?.addEventListener('abort', stop, { once: true });
-    child.on('error', (e) => { going.delete(child); reject(e.code === 'ENOENT' ? new Error(`Could not start "${shell ? command : command[0]}" from ${cwd ?? process.cwd()}`) : e); });
+    child.on('error', (e) => reject(e.code === 'ENOENT' ? new Error(`Could not start "${shell ? command : command[0]}" from ${cwd ?? process.cwd()}`) : e));
     child.on('close', (code) => {
-      going.delete(child);
       signal?.removeEventListener('abort', stop);
       if (signal?.aborted) reject(new Error('Cancelled'));
       else if (code) reject(new Error(out.trim().slice(-3000) || `Exited with code ${code}`));
@@ -75,7 +57,7 @@ export async function formats() {
 }
 
 async function probe(file) {
-  const out = await run([FFPROBE, '-v', 'error', '-show_entries', 'stream=codec_type,nb_frames,width,height', '-of', 'json', file]);
+  const out = await run([FFPROBE, '-v', 'error', '-show_entries', 'stream=codec_type,nb_frames,width,height,avg_frame_rate', '-of', 'json', file]);
   const streams = JSON.parse(out).streams ?? [];
   return { video: streams.find((s) => s.codec_type === 'video'), audio: streams.some((s) => s.codec_type === 'audio') };
 }
@@ -85,7 +67,8 @@ const fitted = ({ width, height, fps }, how = '') => `fps=${fps},scale=${width}:
 /** One frame of what a render command produced, counted as `ingest` counts them, as a full quality image. */
 export async function picture(source, frame, out, { signal, ...size }) {
   await fs.rm(out, { force: true });
-  await ffmpeg(['-i', source, '-map', '0:v:0', '-vf', `${fitted(size)},select=eq(n\\,${frame})`, '-fps_mode', 'passthrough', '-frames:v', '1', '-update', '1', out], { signal });
+  // A picture alone counts as a 25th of a second, too short to be a frame at a low frame rate, so it is held for longer.
+  await ffmpeg(['-i', source, '-map', '0:v:0', '-vf', `tpad=stop_mode=clone:stop_duration=1,${fitted(size)},select=eq(n\\,${frame})`, '-fps_mode', 'passthrough', '-frames:v', '1', '-update', '1', out], { signal });
   await fs.access(out).catch(() => { throw new Error('That frame did not come out of the render.'); });
 }
 
@@ -110,7 +93,32 @@ export async function ingest(source, base, { width, height, fps, crf, cut, sound
   const sound = audio || heard ? ['-i', heard ?? source, '-map', '0:a:0', '-af', `aresample=${RATE},${cut?.skip ? `atrim=start=${cut.skip / fps},asetpts=PTS-STARTPTS,` : ''}apad=whole_len=${samples},atrim=end_sample=${samples}`]
     : ['-f', 'lavfi', '-i', `anullsrc=r=${RATE}:cl=stereo`, '-af', `atrim=end_sample=${samples}`];
   await ffmpeg([...sound, '-ar', String(RATE), '-ac', '2', '-c:a', 'pcm_s16le', `${base}.wav`], { signal });
-  return { frames, audio, source: { width: video.width, height: video.height } };
+  const [over, under] = (video.avg_frame_rate ?? '').split('/').map(Number);
+  return { frames, audio, source: { width: video.width, height: video.height, fps: over / under || undefined } };
+}
+
+/** The sound of a part, at exactly its length: from `source`, or silence. */
+export async function sounding(source, base, { frames, fps, signal }) {
+  const samples = Math.round((frames * RATE) / fps);
+  await ffmpeg([...(source ? ['-i', source, '-map', '0:a:0', '-af', `aresample=${RATE},apad=whole_len=${samples},atrim=end_sample=${samples}`] : ['-f', 'lavfi', '-i', `anullsrc=r=${RATE}:cl=stereo`, '-af', `atrim=end_sample=${samples}`]), '-ar', String(RATE), '-ac', '2', '-c:a', 'pcm_s16le', `${base}.wav`], { signal });
+}
+const PLAIN = ['-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709'];
+/** Raw pictures of an ingested video, as `reel` keeps them. */
+export const unroll = (file, out, { signal }) => ffmpeg(['-i', file, '-map', '0:v:0', '-f', 'rawvideo', '-pix_fmt', 'yuv420p', out], { signal });
+/** A video like `ingest` makes, from raw pictures one after the other. */
+export function strip(pictures, out, { width, height, fps, signal }) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(FFMPEG, ['-hide_banner', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-s', `${width}x${height}`, '-r', String(fps), '-i', '-', '-vf', 'setsar=1', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '19', '-g', '1', '-bf', '0', '-color_range', 'tv', ...PLAIN, '-video_track_timescale', String(fps * 512), out], { windowsHide: true, stdio: ['pipe', 'ignore', 'pipe'] });
+    let said = '';
+    child.stderr.on('data', (d) => { said = (said + d).slice(-3000); });
+    child.stdin.on('error', () => {}); // it ended early: `close` says why
+    child.on('error', reject).on('close', (code) => (code ? reject(new Error(signal?.aborted ? 'Cancelled' : said.trim() || 'ffmpeg failed')) : resolve()));
+    signal?.addEventListener('abort', () => child.kill(), { once: true });
+    const next = () => { // not for...of: leaving one early ends what it reads from
+      for (;;) { const { done, value } = pictures.next(); if (done) return child.stdin.end(); if (!child.stdin.write(value)) return child.stdin.once('drain', next); }
+    };
+    next();
+  });
 }
 
 const quote = (file) => `file '${file.replaceAll('\\', '/').replaceAll("'", "'\\''")}'`;

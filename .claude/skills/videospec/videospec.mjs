@@ -3,7 +3,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import { serve, dataDir, CODE } from './server.mjs';
+import { dataDir } from './spec.mjs';
 
 const HELP = `videospec: build a video from a markdown spec
 
@@ -11,19 +11,36 @@ const HELP = `videospec: build a video from a markdown spec
        [--size 1920x1080] [--fps 24] [--preview 480] [--jobs 4] [--port 4747] [--no-browser]
   status                          the tree with ids, what is built, what is out of date, open prompts
   direction <id>...               these say something about the video and are not filmed (undo: direction off <id>..., or none if all of it is filmed)
-  building <id> ["what"]          show in the UI what you are working on, a part or a prompt; without words, that you stopped
-  render <id> [--mark child=sec]... -- <command with {out} {width} {height} {fps} {quality} {frame}>
-                                  run the command, add the clip to the video, keep the command for later
-                                  ({frame} is optional: 'all', or one frame number, and then {out} is a .png)
+  building <id> ["what"]          show in the UI that you are working on a part
+  render <id> [--mark child=sec]... [--full] -- <command with {out} {width} {height} {fps} {quality} {frame} {pass}>
+                                  run the command, add the clip to the video, keep the command for later.
+                                  A slow part comes back rough first and then gets sharper by itself (--full: wait for the best one)
+                                  ({frame} is optional: 'all', or one frame number, and then {out} is a .png.
+                                  A line "look <image>" in the output shows that picture until the frame is done.
+                                  {pass} is optional: 1 rough, 2, 3, 4 the full look, to spend less on the early ones)
   render <id> | render all        run the kept command again
-  use <id> <file>                 use an existing video file as the clip
+  run -- <command>                run anything else that is heavy, such as a test picture, in the same queue and under the same limit
+  time [<id>...]                  see how long full quality takes: one frame of each part, so that the human knows before they render
+  limit <percent>                 how much of the graphics card rendering may use, such as 50 while the human plays a game (100: all of it)
+  outside <key> --title "Full HD render" [--quality "1920x1080"] [--done 895 --of 2952] [--state drawing|waiting|done]
+       [--why "what it waits for"] [--left sec] [--starts sec] [--part <id> it is drawing now, so its prompts show it]
+                                  show heavy work of a script of yours in the queue menu; call it every few seconds.
+                                  It prints "hold" while the human waits for something here, so step aside then, or else "go"
+  outside <key> done              it is finished
+  pause | resume                  hold everything that renders where it is, or go on
+  use <id> <file> [-- <command>]  use an existing video file as the clip. The command (as for render) then draws its
+                                  single frames and the full quality video; without one they come from the file
   drop <id>                       remove a part's clip
+  show made | show all            whether the timeline leaves out parts without a clip (the human can switch it there too)
   audio [id] <file> [take]...     lay a sound under a part, or the whole video; more files are takes to choose from
   audio [id] none                 take it away again
   ok <id>... | ok all             still right as it is, though the spec, its direction or the cut changed
-  wait                            block until the human sends something, then print it. The UI shows an agent only while this runs
+  wait                            block until the human sends something, then print it
   sync [prompt]                   mark the spec as read; with a prompt id, record your spec edit on it
-  done <prompt> "what changed"    close a prompt
+  read <prompt>...                you have read these prompts. Until then the human sees them as pending
+  on <prompt>...                  you or a subagent begins on these now, which the human sees
+  rendering <prompt>...           something outside of this app is drawing them (its own renders show by themselves); on takes it back
+  done <prompt> "what changed"    close a prompt. Changes to the spec that the human sent (e1, e2...) take read, on, rendering and done too
   final <height> [id]             full quality render, same as the button in the UI
         [--from sec] [--to sec] [--fps 60] [--format mp4|h265|webm|mov|gif|png] [--silent]
         [--quality best|balanced|small] or [--under MB]
@@ -42,8 +59,9 @@ for (let i = 0; i < own.length; i++) {
   else if (a === '--mark') flags.mark.push(own[++i]);
   else if (a === '--no-browser') flags.browser = false;
   else if (a === '--silent') flags.sound = false;
+  else if (a === '--full') flags.full = true;
   else if (a === '-h' || a === '--help') flags.help = true;
-  else if (/^--(size|fps|preview|jobs|port|format|quality|under|from|to)$/.test(a)) flags[a.slice(2)] = own[++i];
+  else if (/^--(size|fps|preview|jobs|port|format|quality|under|from|to|title|done|of|state|why|left|starts|part)$/.test(a)) flags[a.slice(2)] = own[++i];
   else args.push(a);
 }
 const name = args.shift();
@@ -87,6 +105,7 @@ if (!name || name === 'help' || flags.help) {
 } else if (name === 'open') {
   const spec = path.resolve(args[0] ?? flags.spec ?? 'spec.md');
   if (!fs.existsSync(spec)) fail(`No spec at ${spec}`);
+  const { serve, CODE } = await import('./server.mjs'); // only here: the other commands should be quick to call
   const info = infoOf(spec);
   const answers = async () => info && (await send(info.port, { name: 'ping' }).catch(() => null))?.text === spec;
   const running = await answers();
@@ -101,12 +120,14 @@ if (!name || name === 'help' || flags.help) {
   }
 } else {
   const port = await findPort();
+  if (!port && name === 'outside') { console.log('go'); process.exit(); } // no app, so nobody waits for anything in it
   if (!port) fail('No open spec found from this folder. Start one with: open <spec.md>, or say which with -s <spec.md>.');
   try {
     const { text, code } = await send(port, { name, args, command, marks: flags.mark, options: { ...flags, mark: undefined, spec: undefined }, cwd: process.cwd() });
     (code ? console.error : console.log)(text);
     process.exitCode = code;
   } catch {
+    if (name === 'outside') { console.log('go'); process.exit(); }
     fail('The videospec server is not running. Start it again with: open <spec.md>');
   }
 }

@@ -33,28 +33,8 @@ const grey = (file, frame) => execFileSync('ffmpeg', ['-v', 'error', '-i', file,
 const near = (a, b, m) => assert.ok(Math.abs(a - b) <= 2, `${m ?? ''} got ${a}, wanted ${b}`);
 const preview = () => path.join(data, `preview-${state().timeline.version}.mp4`);
 
-/** What the app is told, as it is told it: every state and progress event until `until` settles. */
-async function told(until = Promise.resolve()) {
-  const stop = new AbortController(), out = [];
-  const body = (await fetch(`http://127.0.0.1:${port}/events`, { signal: stop.signal })).body.pipeThrough(new TextDecoderStream());
-  let text = '', first;
-  const opened = new Promise((r) => { first = r; });
-  const reading = (async () => { for await (const chunk of body) {
-    const events = (text += chunk).split('\n\n');
-    text = events.pop();
-    for (const e of events) { const kind = e.match(/^event: (.+)$/m)?.[1]; if (kind) out.push({ kind, ...JSON.parse(e.match(/^data: (.+)$/m)[1]) }); if (kind === 'state') first(); }
-  } })().catch(() => {});
-  await opened;
-  await (typeof until === 'function' ? until() : until);
-  await settle(100);
-  stop.abort();
-  await reading;
-  return out;
-}
-const now = async () => (await told()).findLast((e) => e.kind === 'state');
-
 before(async () => { fs.writeFileSync(spec, '- opening\n- middle\n  - inner one\n  - inner two\n- end\n'); await open(); });
-after(async () => { await close(); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); });
+after(async () => { await close(); await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); });
 
 test('parts rendered at once join in spec order, and every frame number is exact', async () => {
   const done = await Promise.all([cli('render', 'end', ...clip(20, 0.5)), cli('render', 'middle', '--mark', 'inner-two=0.5', ...clip(40, 1, true)), cli('render', 'opening', ...clip(100, 0.7))]);
@@ -142,13 +122,12 @@ test('full quality repeats the kept commands at the chosen size, with the soundt
   assert.equal(Number(probe(path.join(dir, 'renders', 'tall film-opening-360p.mp4'))[0].nb_frames), 21);
 });
 
-const rendered = async (what = 'final') => { for (let i = 0; i < 200; i++) { await settle(100); const f = state()[what]; if (f && f.state !== 'rendering') return f; } throw new Error('never finished'); };
+/** The full quality frame once it is there. Asking again gives how it stands. */
+const shot = async (body) => { for (let i = 0; i < 200; i++) { const { status, data } = await web('/frame', body); assert.equal(status, 200, data.error); if (data.state !== 'rendering') return data; await settle(100); } throw new Error('never finished'); };
 
 test('one frame at full quality is that exact frame, from any command', async () => {
-  await web('/frame', { height: 720, clip: 'middle', local: 17 });
-  const whole = await rendered('frame');
-  assert.equal(whole.state, 'done', whole.error);
-  assert.equal(whole.file, `tall film-frame-${state().timeline.segs.find((s) => s.id === 'middle').start + 17}-720p.png`);
+  const whole = await shot({ height: 720, clip: 'middle', local: 17 });
+  assert.equal(whole.title, `Frame ${state().timeline.segs.find((s) => s.id === 'middle').start + 17}`);
   assert.equal(whole.whole, 30); // and the human is told why it is slow
   const [picture] = probe(whole.path);
   assert.deepEqual([picture.width, picture.height], [720, 1280]);
@@ -160,106 +139,41 @@ test('one frame at full quality is that exact frame, from any command', async ()
     const lum = frame === 'all' ? '20+N*4' : 200 + Number(frame);
     execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'nullsrc=s=' + w + 'x' + h + ':r=' + fps + ':d=0.5,geq=lum=' + lum + ':cb=128:cr=128', ...(frame === 'all' ? ['-pix_fmt', 'yuv420p', '-crf', '4'] : ['-frames:v', '1']), out]);`);
   assert.equal((await cli('render', 'end', '--', process.execPath, 'one.mjs', '{out}', '{width}', '{height}', '{fps}', '{frame}')).code, 0);
-  await web('/frame', { height: 360, clip: 'end', local: 3 });
-  const alone = await rendered('frame');
-  assert.equal(alone.state, 'done', alone.error);
+  const alone = await shot({ height: 360, clip: 'end', local: 3 });
   assert.equal(alone.whole, undefined);
   near(grey(alone.path, 0), 203);
   assert.equal((await web('/frame', { height: 360, clip: 'end', local: 999 })).status, 400);
+  // It is there at once the next time, until its part is rendered anew.
+  const again = (await web('/frame', { height: 360, clip: 'end', local: 3 })).data, picture_ = await fetch(`http://127.0.0.1:${port}/shot/${alone.key}/a%20name.png`);
+  assert.deepEqual([again.state, again.at, picture_.status, picture_.headers.get('content-type')], ['done', alone.at, 200, 'image/png']);
+  await picture_.arrayBuffer();
+  await cli('render', 'end');
+  assert.equal((await fetch(`http://127.0.0.1:${port}/shot/${alone.key}/a.png`)).status, 404);
+  assert.equal((await web('/frame', { height: 360, clip: 'end', local: 3 })).data.state, 'rendering');
+  await shot({ height: 360, clip: 'end', local: 3 });
 });
 
-test('a frame is made at once, while clips and the full quality video render', async () => {
-  // A part that takes as long as we like: it holds its place until the file "go" is there. One frame alone is quick.
-  const go = path.join(dir, 'go');
-  fs.writeFileSync(path.join(dir, 'held.mjs'), `import fs from 'node:fs'; import { execFileSync } from 'node:child_process';
+test('a frame that prints looks can be watched while it renders', async () => {
+  fs.writeFileSync(path.join(dir, 'looks.mjs'), `import { execFileSync } from 'node:child_process';
+    import fs from 'node:fs';
     const [out, w, h, fps, frame] = process.argv.slice(2), all = frame === 'all';
-    while (all && !fs.existsSync('go')) await new Promise((r) => setTimeout(r, 50));
-    execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=gray:s=' + w + 'x' + h + ':r=' + fps + ':d=0.5', ...(all ? ['-pix_fmt', 'yuv420p', '-crf', '4'] : ['-frames:v', '1']), out]);`);
-  const held = ['--', process.execPath, 'held.mjs', '{out}', '{width}', '{height}', '{fps}', '{frame}'];
-  fs.writeFileSync(go, '');
-  assert.equal((await cli('render', 'end', ...held)).code, 0);
-  fs.rmSync(go);
-  await web('/settings', { jobs: 1 });
-
-  const making = cli('render', 'end', ...held); // takes the only place
-  for (let i = 0; i < 50 && !/end.*rendering/s.test((await cli('status')).text); i++) await settle(50);
-  await web('/frame', { height: 360, clip: 'end', local: 2 });
-  assert.equal((await rendered('frame')).state, 'done');
-  assert.ok((await now()).parts.some((p) => p.id === 'end' && p.job === 'rendering'), 'the clip is still being made');
-  fs.writeFileSync(go, '');
-  assert.equal((await making).code, 0);
-  fs.rmSync(go);
-
-  await web('/final', { height: 360, id: 'end' });
-  const first = (await now()).frame.stamp;
-  await web('/frame', { height: 360, clip: 'end', local: 5 });
-  const during = await rendered('frame');
-  assert.ok(during.state === 'done' && during.stamp > first && during.frame === state().timeline.segs.find((s) => s.id === 'end').start + 5, JSON.stringify(during));
-  assert.equal(state().final.state, 'rendering');
-  assert.equal((await web('/final', { height: 360 })).status, 400, 'one full quality video at a time');
-
-  // Each is cancelled on its own, and a new frame takes the place of one still on its way.
-  fs.writeFileSync(path.join(dir, 'never.mjs'), "import fs from 'node:fs'; import { execFileSync } from 'node:child_process'; const [out, w, h, fps, frame] = process.argv.slice(2); if (frame === '1') await new Promise((r) => setTimeout(r, 60000)); execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=gray:s=' + w + 'x' + h + ':r=' + fps + ':d=0.5', ...(frame === 'all' ? ['-pix_fmt', 'yuv420p'] : ['-frames:v', '1']), out]);");
-  await web('/settings', { jobs: 2 });
-  assert.equal((await cli('render', 'opening', '--', process.execPath, 'never.mjs', '{out}', '{width}', '{height}', '{fps}', '{frame}')).code, 0);
-  await web('/frame', { height: 360, clip: 'opening', local: 1 });
-  await settle(300);
-  assert.equal(state().frame.state, 'rendering');
-  await web('/frame', { height: 360, clip: 'opening', local: 2 });
-  const second = await rendered('frame');
-  assert.deepEqual([second.state, second.frame], ['done', state().timeline.segs.find((s) => s.id === 'opening').start + 2]);
-  await web('/frame', { height: 360, clip: 'opening', local: 1 });
-  await web('/cancel', { what: 'frame' });
-  await settle(400);
-  assert.deepEqual([state().frame, state().final.state], [null, 'rendering']);
-  await web('/cancel', { what: 'final' });
-  await settle(400);
-  assert.equal(state().final, null);
-  // As it was, for the tests after this one.
-  for (const [id, ...how] of [['opening', ...clip(100, 0.7)], ['end', '--', process.execPath, 'one.mjs', '{out}', '{width}', '{height}', '{fps}', '{frame}']]) assert.equal((await cli('render', id, ...how)).code, 0);
-});
-
-test('pausing freezes what renders where it is, starts nothing new, and goes on from there', async () => {
-  // Counts to 60 in a file, through a process of its own, as render commands do.
-  fs.writeFileSync(path.join(dir, 'count.mjs'), "import fs from 'node:fs'; for (let i = 1; i <= 60; i++) { fs.appendFileSync(process.argv[2], '.'); console.log(i + '/60'); await new Promise((r) => setTimeout(r, 30)); }");
-  fs.writeFileSync(path.join(dir, 'steady.mjs'), `import { spawnSync, execFileSync } from 'node:child_process';
-    const [name, out, w, h, fps] = process.argv.slice(2);
-    spawnSync(process.execPath, ['count.mjs', name + '.count'], { stdio: 'inherit' });
-    execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=gray:s=' + w + 'x' + h + ':r=' + fps + ':d=0.5', '-pix_fmt', 'yuv420p', out]);`);
-  const steady = (name) => ['--', process.execPath, 'steady.mjs', name, '{out}', '{width}', '{height}', '{fps}'];
-  const count = (name) => { try { return fs.statSync(path.join(dir, `${name}.count`)).size; } catch { return 0; } };
-  const queue = async () => (await now()).queue.map((q) => q.id ?? q.of);
-  await web('/settings', { jobs: 1 });
-  const heard = cli('wait');
-  const one = cli('render', 'end', ...steady('one'));
-  for (let i = 0; i < 100 && count('one') < 5; i++) await settle(30);
-  const two = cli('render', 'opening', ...steady('two'));
-  for (let i = 0; i < 50 && (await queue()).length < 2; i++) await settle(30);
-  assert.deepEqual(await queue(), ['end', 'opening']);
-
-  assert.equal((await web('/pause', { on: true })).status, 200);
-  const at = count('one');
-  assert.match((await heard).text, /paused all rendering.*start no renders of your own/s);
-  assert.match((await cli('status')).text, /paused all rendering/);
-  await settle(500);
-  assert.ok(at < 60 && count('one') === at, `went from ${at} to ${count('one')}`);
-  assert.ok((await now()).paused);
-
-  // One frame asked for now is still made. A whole video waits its turn, and can be cancelled while it does.
-  await web('/frame', { height: 360, clip: 'middle', local: 3 });
-  const still = await rendered('frame');
-  assert.deepEqual([still.state, still.frame], ['done', state().timeline.segs.find((s) => s.id === 'middle').start + 3]);
-  await web('/final', { height: 360 });
-  assert.deepEqual(await queue(), ['end', 'opening', 'final']);
-  await web('/cancel', { what: 'final' });
-  assert.deepEqual([await queue(), (await now()).final], [['end', 'opening'], null]);
-
-  const again = cli('wait');
-  await web('/pause', { on: false });
-  assert.match((await again).text, /resumed rendering/);
-  assert.deepEqual([(await one).code, (await two).code, count('one'), count('two')], [0, 0, 60, 60]);
-  assert.deepEqual([await queue(), (await now()).paused], [[], false]);
-  for (const [id, ...how] of [['opening', ...clip(100, 0.7)], ['end', '--', process.execPath, 'one.mjs', '{out}', '{width}', '{height}', '{fps}', '{frame}']]) assert.equal((await cli('render', id, ...how)).code, 0);
+    const draw = (lum, to) => execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'nullsrc=s=' + w + 'x' + h + ':r=' + fps + ':d=0.5,geq=lum=' + lum + ':cb=128:cr=128', ...(all ? ['-pix_fmt', 'yuv420p', '-crf', '4'] : ['-frames:v', '1']), to]);
+    if (!all) for (const lum of [60, 120]) { draw(lum, 'look 1 of 2.png'); process.stdout.write('lo'); process.stdout.write('ok look 1 of 2.png\\n'); console.log(lum + '/200'); await new Promise((r) => setTimeout(r, 700)); fs.rmSync('look 1 of 2.png'); }
+    draw(all ? '20+N*4' : 180, out);`);
+  assert.equal((await cli('render', 'end', '--', process.execPath, 'looks.mjs', '{out}', '{width}', '{height}', '{fps}', '{frame}')).code, 0);
+  const events = await fetch(`http://127.0.0.1:${port}/events`), seen = [];
+  const reading = (async () => { let text = ''; for await (const chunk of events.body) { text += Buffer.from(chunk); for (const m of text.matchAll(/event: shot\ndata: (.*)\n\n/g)) { const { look } = JSON.parse(m[1]); if (look && !seen.some((s) => s.look === look)) seen.push({ look, there: fetch(`http://127.0.0.1:${port}/look/${look}`).then(async (r) => ({ status: r.status, bytes: Buffer.from(await r.arrayBuffer()) })) }); } } })().catch(() => {});
+  const f = await shot({ height: 360, clip: 'end', local: 2 });
+  near(grey(f.path, 0), 180);
+  assert.equal(seen.length, 2);
+  for (const [i, wanted] of [60, 120].entries()) { // each is the picture as it was then, though the command has written over it and removed it since
+    const { status, bytes } = await seen[i].there, file = path.join(dir, `seen-${i}.png`);
+    assert.equal(status, 200);
+    fs.writeFileSync(file, bytes);
+    near(grey(file, 0), wanted);
+  }
+  await events.body.cancel().catch(() => {});
+  void reading;
 });
 
 test('changing the preview quality keeps the video, its frames, and what is out of date', async () => {
@@ -347,8 +261,9 @@ test('a part cut and pasted back keeps its clip, and Windows line ends stay', as
   assert.doesNotMatch((await cli('status')).text, /since your last sync/); // only the line ends did
   const before = state().text, line = before.split('\n').find((l) => l.startsWith('- the opening'));
   await web('/spec', { base: before, text: before.replace(`${line}\n`, '') }, 'PUT');
-  await settle(300);
-  assert.equal(state().timeline.segs.some((s) => s.id === 'opening'), false);
+  const there = () => state().timeline.segs.some((s) => s.id === 'opening');
+  for (let i = 0; i < 50 && there(); i++) await settle(100); // a busy computer takes longer
+  assert.equal(there(), false);
   const now = state().text;
   await web('/spec', { base: now, text: `${now}${line}\n` }, 'PUT');
   await settle(1500);
@@ -360,33 +275,4 @@ test('a part cut and pasted back keeps its clip, and Windows line ends stay', as
 test('other websites cannot reach it', async () => {
   const r = await fetch(`http://127.0.0.1:${port}/prompts`, { method: 'POST', headers: { origin: 'http://evil.example', 'content-type': 'application/json' }, body: '{"node":"video","text":"x"}' });
   assert.equal(r.status, 403);
-});
-
-test('the app shows an agent only while one listens, and only what is known of its work', async () => {
-  const part = (v, id) => v.parts.find((p) => p.id === id);
-  await cli('status');
-  await cli('building', 'opening', 'mixing paint');
-  let v = await now();
-  assert.equal(v.listening, false, 'running other commands is not listening');
-  assert.equal(part(v, 'opening').note, undefined, 'nobody is there to be doing it');
-
-  const agent = spawn(process.execPath, [TOOL, 'wait'], { cwd: dir });
-  await settle(400);
-  await cli('building', 'opening', 'mixing paint');
-  v = await now();
-  assert.equal(v.listening, true);
-  assert.equal(part(v, 'opening').note, 'mixing paint');
-  agent.kill();
-  await settle(300);
-  v = await now();
-  assert.deepEqual([v.listening, part(v, 'opening').note], [false, undefined], 'what it said goes when it does');
-
-  fs.writeFileSync(path.join(dir, 'slow.mjs'), `import { execFileSync } from 'node:child_process';
-const nap = (ms) => new Promise((r) => setTimeout(r, ms));
-await nap(300); console.log('1/4'); await nap(300);
-execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=gray:s=' + process.argv[3] + ':r=30:d=0.5', process.argv[2]]);`);
-  const heard = await told(() => cli('render', 'end', '--', process.execPath, 'slow.mjs', '{out}', '{width}x{height}'));
-  const far = heard.map((e) => (e.kind === 'progress' ? e.progress : e.kind === 'state' && part(e, 'end').job === 'rendering' ? part(e, 'end').progress : undefined)).filter((x) => x !== undefined);
-  assert.equal(far[0], null, 'unknown until the command says');
-  assert.deepEqual([...new Set(far)], [null, 0.25]);
 });

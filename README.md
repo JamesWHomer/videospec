@@ -58,25 +58,29 @@ Headings then nested lists is a good default, but one sentence is a valid spec. 
 
 ## The app
 
-It shows only what is known. The timeline appears once the agent has worked out which parts of your spec are scenes, and the player once there is video. *Agent* is there while one is listening. A bar fills with real progress, and slides when something is being made but does not say how far it is.
+The timeline appears once the agent has worked out which parts of your spec are scenes, and the player once there is video. Until then the spec is the page.
 
-- **Picture**: plays straight through every part, and carries on by itself when the next one arrives. Drag on it to box an area.
+- **Picture**: plays straight through every part, and carries on by itself when the next one arrives. Drag on it to box an area: in a 3D scene whose command can do it, that area opens large and sharp while you write about it.
 - **Timeline**: the film, and your spec laid out under it, so every line sits under its own frames. It scrolls and zooms, and follows along as it plays. Fold a section to make it one small block, which keeps a long film easy to see. Sounds lie underneath, and where the agent offers a few takes you pick one there.
-- **Prompts**: the box at the bottom shows what your prompt is about, with a picture of it. That is the exact frame you are on, unless you pick something wider next to it: the part it is in, or any level up to the whole video. Shift + click two places on the timeline to write about the time between them. *Save* it for later, or *Send* it.
-- **Spec**: the markdown file itself, on the right. Write in it, or write a prompt and let the agent do it. What you type is saved as you go and shows as a diff until you send it, and the agent gets only that diff. The pencil on a line starts a prompt about it. Your prompts sit under the lines they are about. Each one's picture shows where it is: a clock while it waits for an agent, an empty bar once it is picked up, then the bar for the work on it. When it is done, it says what the agent did. Editing the file in any other editor works too.
-- **Render**: full quality, for the whole video, one part or a time range. Pick the kind of file (MP4, H.265, WebM, ProRes, GIF or PNG images), the size, the frame rate, and how good it looks or a file size to stay under. It opens in the app when it is done. It repeats the commands the agent used, so it does not need the agent, and a higher frame rate is real new frames.
-- **Render frame**: the same for the frame you are on. It starts at once, even while other things render, and is quick when the part's command can make a single frame. If not, the whole part has to render, and the app says so.
-- **Queue**: what is rendering, how far it is, and what waits for its turn. *Pause all* freezes it where it is, and *Resume* goes on from the same place. A single frame you ask for while paused is still made. The agent is told too, so it can hold back what it renders outside the app.
-- **Settings**: preview quality, full quality, and how many parts render at once.
+- **Prompts**: the box at the bottom shows what your prompt is about, with a picture of it. That is the exact frame you are on, unless you pick something wider next to it: the part it is in, or any level up to the whole video. Shift + click two places on the timeline to write about the time between them. *Save for later* (Enter) keeps it until you press *Send* above the box or at the spec, which sends all you saved at once. *Send now* sends just this one. Every prompt says where it stands: ○ pending until the agent says that it read it, 👀 read, 🛠️ being worked on, 🎬 rendering, ✅ done, with what was done. *Not right yet* there puts it back in the box.
+- **Spec**: the markdown file itself, on the right. Write in it, or write a prompt and let the agent do it. What you type is saved as you go and shows as a diff until you send it, and the agent gets only that diff. The pencil on a line starts a prompt about it. Your prompts sit under the lines they are about, with what the agent did. Editing the file in any other editor works too.
+- **Render**: full quality, for the whole video, one part or a time range. It says about how long that takes on your computer. Pick the kind of file (MP4, H.265, WebM, ProRes, GIF or PNG images), the size, the frame rate, and how good it looks or a file size to stay under. It opens in the app when it is done. It repeats the commands the agent used, so it does not need the agent, and a higher frame rate is real new frames.
+- **The eye**: this frame at full quality, drawn over the picture. It is quick when the part's command can make a single frame, and you watch it sharpen. If not, the whole part has to render, and the app says so. Click again, press Esc, play or move on to go back. A frame drawn before shows at once, and a right click saves it.
+- **Queue**: the button at the top names what is rendering. Click it for everything that is and will be: how far, at what quality, what waits for what and about when it starts. Move one to the front or stop it there. What you ask for always goes before what runs by itself.
+- **Fly through**: in such a scene, press **F**, or the button beside the playback controls, to move the camera through that moment yourself, drawn live. The picture sharpens when you stand still. Other renders wait meanwhile.
+- **Rough first**: a part shows up rough within seconds and then keeps getting better by itself, from the frame you are on outwards. The part you are looking at is always next, and a frame you pause on gets as good as a finished one. Press **I** to see how good the frame on screen is and what it was rendered with.
+- **Settings**: preview quality, full quality, how much of the graphics card rendering may use (so you can play a game meanwhile), and how many parts render at once. **Pause rendering** is there too: it holds everything where it is, and nothing is lost.
 
 | Key | |
 | --- | --- |
 | Space | play or pause |
 | ← → | one frame (ten with Shift) |
-| Shift + click | pick a time range on the timeline |
+| J L | one second back or forward (ten with Shift) |
+| Shift + click | on the timeline: from here to there |
 | Ctrl + scroll, + − | zoom the timeline |
-| Enter | save the prompt |
-| Ctrl + Enter | send the prompt, or your spec edits |
+| Enter | save the prompt for later |
+| V | this frame at full quality |
+| Ctrl + Enter | send the prompt, or your spec edits, now |
 | Ctrl + B | show or hide the spec |
 
 If a prompt clearly adds to the spec or contradicts it, the agent makes the smallest edit it can to the spec first, and shows you that edit with your prompt. Everything else leaves the spec alone.
@@ -90,13 +94,14 @@ If a prompt clearly adds to the spec or contradicts it, the agent makes the smal
 | `SKILL.md` | what the agent reads |
 | `videospec.mjs` | the command |
 | `server.mjs` | state, rendering, prompts |
+| `work.mjs` | which render goes first, and which is held |
+| `share.mjs`, `share.ps1` | holding programs back, and their share of the graphics card |
 | `spec.mjs` | markdown to tree, stable ids |
 | `media.mjs` | ffmpeg |
 | `capture.mjs` | any web page to exact video frames |
-| `freeze.mjs`, `.ps1`, `.sh` | pausing a render and everything it started |
 | `ui/` | the app. `lines.js` in it compares and merges text, for the server too |
 
-Working files go in `.videospec/` next to the spec, and finished videos and frames in `renders/`. Run the tests with `node --test`.
+Working files go in `.videospec/` next to the spec, and finished videos in `renders/`. Run the tests with `node --test`.
 
 ## License
 
