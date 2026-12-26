@@ -6,6 +6,8 @@ const UP = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2.5h10M8 13.
 const CROSS = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>';
 
 export const lasts = (s) => (s < 90 ? `${s} s` : s < 5400 ? `${Math.round(s / 60)} min` : [`${Math.floor(Math.round(s / 60) / 60)} h`, Math.round(s / 60) % 60 && `${Math.round(s / 60) % 60} min`].filter(Boolean).join(' '));
+/** What was switched off in a picture, to say after what it is: ", without motion blur and steam". */
+export const without = (labels = []) => { const all = labels.map((l) => (/^.[a-z]/.test(l) ? l[0].toLowerCase() + l.slice(1) : l)); return all.length ? `, without ${[all.slice(0, -1).join(', '), all.at(-1)].filter(Boolean).join(' and ')}` : ''; };
 const pct = (n) => `${Math.round(n * 100)}%`;
 const short = (s) => (s.length > 34 ? `${s.slice(0, 33).trimEnd()}…` : s);
 
@@ -26,10 +28,12 @@ function told(key) {
   if (!(c.shown < round && s < c.shown * 1.25)) c.shown = round; // not up again for a trifle
   return `about ${lasts(c.shown)}`;
 }
+/** How long a row of the queue still takes, when that is known. */
+export const leftOf = (r) => told(`${runOf(r)} left`);
 /** The same in a word or two, for where there is little room. */
 export function inShort(r) {
   const p = progressOf(r);
-  return r.work === 'rendering' ? [p ? pct(p) : 'under way', told(`${runOf(r)} left`)?.replace('about ', '')].filter(Boolean).join(', ') : r.work === 'paused' ? 'held' : 'waiting';
+  return r.work === 'rendering' ? [p ? pct(p) : 'under way', told(`${runOf(r)} left`)?.replace('about ', '')].filter(Boolean).join(', ') : r.work === 'paused' ? 'paused' : 'waiting';
 }
 export const progressOf = (r) => Math.max(bars.get(runOf(r)) ?? 0, r.progress ?? 0);
 
@@ -37,6 +41,7 @@ export const progressOf = (r) => Math.max(bars.get(runOf(r)) ?? 0, r.progress ??
 export function words(r, paused = false) {
   const p = progressOf(r), left = told(`${runOf(r)} left`), starts = told(`${runOf(r)} starts`);
   if (r.work === 'rendering') return r.quiet > 180 ? `No sign of it for ${lasts(r.quiet)}` : [p ? `Drawing ${pct(p)}` : 'Under way', r.of && `${r.done} of ${r.of}`, left && `${left} left`].filter(Boolean).join(', ');
+  if (r.work === 'paused' && (r.after?.yours || r.outside)) return `Paused${p ? ` at ${pct(p)}` : ''}${r.after ? ' while your picture is drawn' : r.why ? `: ${r.why}` : ''}${r.after && starts ? `, goes on in ${starts}` : ''}`;
   const before = r.after && `${short(r.after.what)}${r.after.progress ? ` (${pct(r.after.progress)})` : ''}${r.more ? ` and ${r.more} more` : ''}`;
   if (r.work === 'paused' || (before && p)) return `Held${p ? ` at ${pct(p)}` : ''}${before ? ` for ${before}${starts ? `, goes on in ${starts}` : ''}` : paused ? ' while rendering is paused' : ''}`;
   if (!before && !r.why) return r.outside ? `Waiting${starts ? `, starts in ${starts}` : ''}` : paused ? 'Waiting while rendering is paused' : 'Starts next';

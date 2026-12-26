@@ -1,5 +1,5 @@
 // Decides which render runs, which waits and which is held. What a person asked for goes first: a frame or an area
-// they want to see gets the computer to itself, then what they moved to the front, then a video they started.
+// they want to see gets the computer to itself, then what they moved to the front, then the frames of a grid, then a video they started.
 // After that comes what runs by itself: a part's first look, a video the agent renders, and last the parts that are
 // only getting sharper. Among those, the one the human is looking at is always next.
 // Little is lost by it: a render that has to make way is held where it is and goes on later.
@@ -18,8 +18,8 @@ export function queue({ settings, changed }) {
   const share = sharing(), tasks = new Set();
   let count = 0, next = null;
   const begun = (t) => t.state !== 'waiting';
-  /** 0 is what a person looks at or moved up, the latest click first. 1 is a video they started. 2 runs by itself. */
-  const asked = (t) => (!t.human ? 2 : t.rank === RANK.final && !t.moved ? 1 : 0);
+  /** 0 is what a person looks at or moved up, the latest click first. 1 is a frame of a grid. 2 is a video they started. 3 runs by itself. */
+  const asked = (t) => (!t.human ? 3 : t.moved ? 0 : t.cell ? 1 : t.rank === RANK.final ? 2 : 0);
   /** While the video plays, the part on screen changes all the time: what runs then finishes, and only what starts next follows it. */
   const order = ({ away, playing }) => {
     const seen = (t) => (t.id !== undefined && away(t.id) === 0 ? 0 : 1), far = (t) => (t.id === undefined ? 0 : away(t.id));
@@ -54,11 +54,11 @@ export function queue({ settings, changed }) {
    * Put work in the queue. `fn` gets { signal, started, heard, active }: it calls started(child) for each program it
    * runs, so that it can be held, and heard(progress) when one says something. `expect()` says how long it takes, in
    * milliseconds, when that has been measured, and `then()` what it will add when it is done: [{ order, expect }]. `row` is what `list` tells of it: { key, what, quality, stop }, and
-   * tasks with the same key are one row. Gives { done, info, ask }.
+   * tasks with the same key are one row. A `cell` is one of many frames in a grid. Gives { done, info, ask }.
    */
-  function add({ rank, id, order = 0, human = false, alone = false, signal, expect, then, row = {} }, fn) {
+  function add({ rank, id, order = 0, human = false, cell = false, alone = false, signal, expect, then, row = {} }, fn) {
     if (next && rank === RANK.sharpen && id === next.id) { clearTimeout(next.timer); next = null; }
-    const t = { rank, id, order, human, alone, expect, then, row, at: Date.now(), n: ++count, runs: 0, state: 'waiting', active: 0, since: 0, heard: 0, progress: 0, pids: new Set() };
+    const t = { rank, id, order, human, cell, alone, expect, then, row, at: Date.now(), n: ++count, runs: 0, state: 'waiting', active: 0, since: 0, heard: 0, progress: 0, pids: new Set() };
     const done = new Promise((resolve, reject) => {
       const leave = () => {
         tasks.delete(t);
@@ -87,10 +87,11 @@ export function queue({ settings, changed }) {
           leave();
           resolve(result);
         } catch (e) {
-          const over = () => { Object.assign(t, { state: 'waiting', progress: 0, left: null, active: 0, runs: t.runs + 1 }); t.pids.clear(); plan(); }, held = [...tasks].filter((x) => x.state === 'paused');
+          const over = () => { Object.assign(t, { state: 'waiting', progress: 0, left: null, active: 0, runs: t.runs + 1 }); t.pids.clear(); plan(); }, held = [...tasks].filter((x) => x.state === 'paused'), sharpening = spares(held);
+          const lets = sharpening.length || t.cell ? sharpening : held.filter((x) => x.cell && !x.again.signal.aborted); // a frame of a grid only when nothing else can
           if (t.again.signal.aborted && !signal?.aborted) over(); // made way: from the start, later
           // The held ones left no room on the graphics card for what a person waits for. They let go of it, and it tries again.
-          else if (t.human && !signal?.aborted && FULL.test(e.message) && spares(held).length) { for (const x of spares(held)) x.again.abort(); over(); } else { leave(); reject(e); }
+          else if (t.human && !signal?.aborted && FULL.test(e.message) && lets.length) { for (const x of lets) x.again.abort(); over(); } else { leave(); reject(e); }
         }
       };
       if (signal?.aborted) return reject(new Error('Cancelled'));
@@ -99,8 +100,8 @@ export function queue({ settings, changed }) {
     });
     done.catch(() => {}); // whoever asked hears of it through their own copy
     plan();
-    /** The human asked for it once more, so it is what they want now. */
-    const ask = () => { t.at = Date.now(); if (t.state !== 'rendering') plan(); };
+    /** The human asked for it once more, so it is what they want now. `row` is for one that was in a grid until then. */
+    const ask = (row) => { Object.assign(t, { at: Date.now(), cell: false, row: row ?? t.row }); if (t.state !== 'rendering') plan(); };
     return { done, info: () => info(t), ask };
   }
 
@@ -151,16 +152,18 @@ export function queue({ settings, changed }) {
     for (const t of all) {
       const had = rows.get(key(t)), { stop, key: _, ...said } = t.row;
       if (had) { if (t.state === 'rendering' && had.work !== 'rendering') Object.assign(had, info(t), { after: undefined, more: undefined, starts: undefined }); continue; }
-      const w = when.get(t), row = { key: key(t), id: t.id, ...said, human: t.human, run: t.runs, ...info(t) };
+      const w = when.get(t), row = { key: key(t), id: t.id, ...said, human: t.human, ...(yours(t) ? { yours: true } : {}), run: t.runs, ...info(t) };
       if (w?.step) {
         const others = new Set(all.filter((x) => when.get(x)?.step < w.step && when.get(x).step > 0).map(key));
         for (const mine of [row.key, key(before)]) others.delete(mine);
-        Object.assign(row, { after: { key: key(before), what: before.row.what, progress: before.progress }, more: others.size, ...(w.at ? { starts: Math.round(w.at / 1000) } : {}) });
+        Object.assign(row, { after: { key: key(before), what: before.row.what, progress: before.progress, ...(yours(before) ? { yours: true } : {}) }, more: others.size, ...(w.at ? { starts: Math.round(w.at / 1000) } : {}) });
       }
       rows.set(row.key, row);
     }
     return [...rows.values()];
   }
+  /** A picture the human waits for: all else stands still until it is there. */
+  const yours = (t) => t.human && t.rank === RANK.frame;
   const named = (key) => [...tasks].filter((t) => (t.row.key ?? `j${t.n}`) === key);
   /** The human wants this one next. Says whether it is still there. */
   function front(key) {

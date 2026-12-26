@@ -1,8 +1,10 @@
 import { hunks, merge, wordDiff } from '/lines.js';
 import { makePad } from '/pad.js';
-import { fly, closeup, stills } from '/fly.js';
-import { menu, words, inShort, lasts, progressOf } from '/queue.js';
-import { FACES, TICK, WORDS, says, tally } from '/notes.js';
+import { fly, closeup, stills, page } from '/fly.js';
+import { toCome } from '/end.js';
+import { gridMenu } from '/grid.js';
+import { menu, words, inShort, lasts, progressOf, without } from '/queue.js';
+import { FACES, TICK, WORDS, inBrief, nextNote, ordered, says, stacks, tally } from '/notes.js';
 import { BUTTONS, step, stepKey } from '/steps.js';
 
 const $ = (id) => document.getElementById(id);
@@ -70,6 +72,7 @@ function goto(f, { keepPlaying = false } = {}) {
 function play() {
   if (!T.total) return;
   flight?.end();
+  grid.close();
   wantPlay = true;
   clearBox();
   following = true;
@@ -94,9 +97,8 @@ for (const v of [a, b]) {
   };
   v.requestVideoFrameCallback(tick);
 }
-/** Stop waiting at the end once nothing more is on its way. */
-const settle = () => { if (wantPlay && T.total && frame >= T.total - 1 && T.version === V.timeline.version && !moreComing()) wantPlay = false; };
-const moreComing = () => V.parts.some((p) => !p.direction && (p.job || p.note));
+/** Stop at the end, unless the film goes on after it with a part that is not made yet. */
+const settle = () => { if (wantPlay && T.total && frame >= T.total - 1 && T.version === V.timeline.version && !toCome(V.parts, T.segs)) wantPlay = false; };
 
 function load(next) {
   const mine = ++loading;
@@ -135,6 +137,7 @@ function setFrame(f) {
   if (frame !== f) {
     if (!wantPlay) clearBox();
     still?.hide(); // it shows the frame before
+    grid.close();
     if (aim.level !== 'range' && !writing()) aim = { level: 'frame' };
   }
   frame = f;
@@ -151,10 +154,10 @@ function drawPlayer() {
   document.body.classList.toggle('paused', !wantPlay);
   $('play').setAttribute('aria-label', wantPlay ? 'Pause' : 'Play');
   const empty = $('empty');
-  const atEnd = wantPlay && T.total && frame >= T.total - 1;
+  const next = wantPlay && T.total && frame >= T.total - 1 ? toCome(V.parts, T.segs) : null, atEnd = !!next;
   empty.hidden = !!T.total && !atEnd;
   empty.classList.toggle('over', !!T.total);
-  set(empty, 'textContent', atEnd ? 'The next part is still being made. This carries on when it is ready.'
+  set(empty, 'textContent', atEnd ? `The next part is ${next.job || next.note ? 'still being made' : 'not made yet'}. This carries on when it is ready.`
     : V?.agent === 'away' ? 'Nothing rendered yet. Run /videospec in your agent to start building.' : 'Nothing rendered yet. Parts show up here as the agent finishes them.');
 }
 
@@ -192,15 +195,16 @@ $('fly').onclick = () => {
   pause();
   clearBox();
   closeEye();
+  grid.close();
   flight = fly({ screen: $('screen'), at: inClip(frame), ended: (why) => { flight = null; drawFly(); if (why) toast(why); } });
   drawFly();
 };
 
 /** While the video is paused, the frame on screen gets as good as a finished one by itself. */
 let sharp = null, still = null, rested = '';
-const sharpened = () => (still ??= stills({ screen: $('screen'), changed: (now) => { sharp = now; drawMade(); } }));
+const sharpened = () => (still ??= stills({ screen: $('screen'), changed: (now) => { sharp = now; drawMade(); drawRough(); } }));
 setInterval(() => {
-  const seg = V && T.total && !wantPlay && !flight && !large && !eye && !V.paused && document.visibilityState === 'visible' ? segAt(frame) : null, p = seg && partOf(seg.id), ok = p?.made?.flies && !p.made.file && !p.note && !p.stale && (!p.job || p.made.sharpening);
+  const seg = V && T.total && !wantPlay && !flight && !large && !eye && !grid.isOpen() && !V.paused && document.visibilityState === 'visible' ? segAt(frame) : null, p = seg && partOf(seg.id), ok = p?.made?.flies && !p.made.file && !p.note && !p.stale && (!p.job || p.made.sharpening);
   const now = ok ? `${seg.id} ${frame - seg.start}` : '';
   if (now && now === rested) sharpened().show({ clip: seg.id, local: frame - seg.start, from: p.made.pass > 1 ? 12 : 4 });
   else if (still && !eye) { if (large || flight) still.end(); else still.hide(); }
@@ -211,16 +215,18 @@ setInterval(() => {
 // but goes on in the queue, so that it is there when you come back. Clicked again, or with Escape, it stops.
 let eye = null, eyeTimer; // { clip, local, shot }, where `shot` is what the server says of it
 const nowOn = () => { const s = T.total && segAt(frame); return s ? { clip: s.id, local: frame - s.start } : null; };
-const eyeSays = ({ plain, size }) => `${plain ? 'From the clip' : 'Full quality'}, ${size.width} × ${size.height}`;
+const eyeSays = ({ plain, size, off }) => `${plain ? 'From the clip' : 'Full quality'}, ${size.width} × ${size.height}${without(off)}`;
 async function openEye() {
   const at = nowOn();
   if (!at) return;
   pause();
   flight?.end();
+  grid.close();
   large?.end();
   still?.end(true); // its scene makes room, its picture stays until there is a better one
   const mine = (eye = { ...at, shot: null });
   drawEye();
+  if (saved) { await saved; if (eye !== mine) return; }
   const shot = await post('/frame', at);
   if (!shot) { if (eye === mine) closeEye(); return; }
   mine.shot = shot;
@@ -238,12 +244,17 @@ function closeEye(unwanted = false) {
 }
 /** Ask how it stands when its end was missed. */
 async function catchUp() {
+  grid.catchUp();
+  const mine = large;
+  if (mine?.shot?.state === 'rendering' && !V.shots.some((s) => s.key === mine.shot.key)) askArea(mine);
   const at = eye;
   if (at?.shot?.state !== 'rendering' || V.shots.some((s) => s.key === at.shot.key)) return;
   const shot = await post('/frame', { clip: at.clip, local: at.local });
   if (shot && eye === at) { at.shot = shot; drawEye(); }
 }
 function hearShot(shot) {
+  grid.hear(shot);
+  if (large?.shot?.key === shot.key && large.shot.state !== 'done') { large.shot = { ...large.shot, ...shot }; drawLarge(); }
   if (eye?.shot?.key !== shot.key) return;
   if (shot.state === 'gone') return closeEye();
   if (shot.state === 'failed') { closeEye(); toast(`This frame could not be drawn. ${shot.error}`); return; }
@@ -255,14 +266,15 @@ function drawEye() {
   if (eye && (wantPlay || at?.clip !== eye.clip || at.local !== eye.local)) { eye = null; clearTimeout(eyeTimer); }
   const shot = eye?.shot, done = shot?.state === 'done', image = $('shot'), say = $('shot-words'), button = $('eye'), row = shot && V.queue.find((r) => r.key === `shot:${shot.key}`);
   // Until there is something of it to see, the preview stays.
-  const src = done ? `/shot/${shot.key}/${encodeURIComponent(`${V.title} ${shot.title.toLowerCase()}`)}.png` : shot?.look ? `/look/${shot.look}` : null;
+  const src = done ? `/shot/${shot.key}/${encodeURIComponent(`${V.title} ${shot.title.toLowerCase()}${without(shot.off)}`)}.png` : shot?.look ? `/look/${shot.look}` : null;
   if (!src) { image.hidden = true; image.removeAttribute('src'); } else if (image.getAttribute('src') !== src) {
     image.src = src;
     image.onload = () => { image.hidden = false; };
   }
-  const p = row ? Math.max(progressOf(row), shot.progress) : shot?.progress, how = !eye ? '' : done ? eyeSays(shot) : row ? words({ ...row, progress: p }, V.paused) : p ? 'Saving it' : 'Asking for it';
+  const p = row ? Math.max(progressOf(row), shot.progress) : shot?.progress, how = !eye ? '' : done ? eyeSays(shot) : `${row ? words({ ...row, progress: p }, V.paused) : p ? 'Saving it' : 'Asking for it'}${without(shot?.off)}`;
   set(say, 'textContent', how && shot?.whole && !done ? `${how}. Its command can only draw the whole part, ${shot.whole} frames` : how);
-  if (done && eye.told !== shot.key) { eye.told = shot.key; say.hidden = false; clearTimeout(eyeTimer); eyeTimer = setTimeout(() => { say.hidden = true; }, 4000); } else if (!done) { clearTimeout(eyeTimer); set(say, 'hidden', !how); }
+  if (done && eye.told !== shot.key) { eye.told = shot.key; say.hidden = false; clearTimeout(eyeTimer); if (!shot.off) eyeTimer = setTimeout(() => { say.hidden = true; }, 4000); } // one that is not like the film keeps saying so
+  else if (!done) { clearTimeout(eyeTimer); set(say, 'hidden', !how); }
   button.disabled = !at;
   button.classList.toggle('on', !!eye);
   button.classList.toggle('busy', !!eye && !done);
@@ -270,14 +282,72 @@ function drawEye() {
   const act = !eye ? 'This frame at full quality' : done ? `${eyeSays(shot)}. Click for the preview` : 'Stop drawing this frame';
   set(button, 'title', `${act} (V)`);
   button.setAttribute('aria-label', act);
-  set(button.lastElementChild, 'textContent', eye && !done && row?.work === 'rendering' && p ? `${Math.round(p * 100)}%` : '');
+  set(button.lastElementChild, 'textContent', eye && !done && row?.work === 'rendering' && p && !hidesOf(eye.clip).length ? `${Math.round(p * 100)}%` : ''); // beside buttons it would push them; the picture says it too
+  drawHides();
 }
+
+// Beside the eye, while it is open: a button for each thing the part's command can leave out of the picture, like motion blur.
+// What you choose stays, for every picture you look at from then on. The video always has all of it.
+const SIGNS = {
+  motion: '<path d="M2.5 5H7M1.5 8h4M2.5 11H7"/><circle cx="11" cy="8" r="3"/>',
+  focus: '<circle cx="8" cy="8" r="5.6" stroke-dasharray="2.2 2.2"/><circle cx="8" cy="8" r="1.8"/>',
+  steam: '<path d="M5.5 13.5q-2.5-2.7 0-5.5t0-5.5M10.5 13.5q-2.5-2.7 0-5.5t0-5.5"/>',
+  grade: '<circle cx="8" cy="8" r="5.6"/><path d="M8 2.4a5.6 5.6 0 010 11.2z" style="fill:currentColor"/>',
+};
+let switched = null, saved = null; // what you just switched off, and its way to the server
+const offNow = () => switched ?? V.off ?? [];
+const hidesOf = (clip) => partOf(clip)?.made?.hides ?? [];
+function switchOff(name) {
+  const off = offNow(), next = (switched = off.includes(name) ? off.filter((n) => n !== name) : [...off, name]), was = eye, zoomed = !!large;
+  const done = (saved = (saved ?? Promise.resolve()).then(() => post('/settings', { off: next })).then(() => { if (switched === next) { V.off = next; switched = saved = null; } }));
+  was.unwanted = true; // the picture with the old choice
+  if (was.shot) stopShot(was.shot);
+  openEye();
+  const now = eye;
+  if (zoomed) done.then(() => { if (eye === now && box) enlarge(); });
+}
+let hidesKey = '';
+function drawHides() {
+  const bar = $('hides'), list = eye ? hidesOf(eye.clip) : [], open = list.length > 0, row = bar.firstElementChild;
+  if (bar.inert === open) { if (!open && bar.contains(document.activeElement)) $('eye').focus(); bar.inert = !open; bar.classList.toggle('open', open); }
+  if (!open) return; // what is in it stays while it closes
+  const key = JSON.stringify(list), off = offNow();
+  if (row.key !== key) {
+    row.key = key;
+    row.replaceChildren(...list.map(({ name, label }) => {
+      const sign = el('i', { innerHTML: SIGNS[name] ? `<svg viewBox="0 0 16 16" aria-hidden="true">${SIGNS[name]}</svg>` : '' }), b = el('button', { type: 'button', name, onclick: (e) => { if (e.detail) b.blur(); switchOff(name); } }, sign, el('span', { textContent: label }));
+      if (!SIGNS[name]) sign.textContent = label[0];
+      b.setAttribute('aria-label', label);
+      return b;
+    }));
+  }
+  list.forEach(({ name, label }, i) => {
+    const on = !off.includes(name), b = row.children[i];
+    if (b.getAttribute('aria-pressed') !== String(on)) b.setAttribute('aria-pressed', on);
+    set(b, 'title', on ? `${label} is on. Click to see the picture without it` : `${label} is off. Click to put it back`);
+  });
+  // Words where they fit in the line, or else signs.
+  const desk = $('desk'), others = [...desk.children].filter((c) => c.offsetWidth && !c.contains(bar)), room = desk.clientWidth - others.reduce((n, c) => n + c.offsetWidth, 0) - others.length * parseFloat(getComputedStyle(desk).columnGap) - $('eye').offsetWidth - $('grid').offsetWidth - 6, fits = `${key} ${room}`;
+  if (fits === hidesKey) return;
+  hidesKey = fits;
+  bar.classList.remove('tight');
+  bar.classList.toggle('tight', row.scrollWidth > room);
+}
+// The grid button beside it: the frames around this one, all at once.
+const grid = gridMenu({
+  button: $('grid'), panel: $('grid-menu'), room: $('viewer'), post, changed: () => drawEye(),
+  now: () => ({ V, T, frame, box, src: video.currentSrc, wide: video.videoWidth, clock }),
+  ready: async () => { await saved; }, pause,
+  clear() { pause(); flight?.end(); large?.end(); closeEye(); still?.end(true); }, // the box stays: it says which area
+  goTo(clip, local) { const s = T.segs.find((x) => x.id === clip); if (s && local < s.frames) goto(s.start + local); else toast('That frame is not in the video any more.'); },
+});
 $('eye').onclick = () => { $('eye').blur(); if (eye) closeEye(true); else openEye(); };
 
 let shownPart, shownFrame;
 function drawPosition() {
   drawFly();
   drawEye();
+  drawRough();
   if (!V) return;
   if (shownFrame !== frame) {
     shownFrame = frame;
@@ -402,7 +472,7 @@ function drawCells() {
     if (u.said.key !== key) {
       u.said.key = key;
       u.said.replaceChildren(...said.map((c) => {
-        const badge = el('b'), chip = el('button', { type: 'button', title: [c.text, c.body, `Applies to ${c.reach}`].filter(Boolean).join('\n\n'), onclick: (e) => { e.stopPropagation(); choose(c.id); $('words').focus(); } }, el('span', { textContent: c.text }), badge);
+        const badge = el('button', { type: 'button' }), chip = el('span', { className: 'chip', title: [c.text, c.body, `Applies to ${c.reach}`].filter(Boolean).join('\n\n'), onclick: (e) => { e.stopPropagation(); choose(c.id); $('words').focus(); } }, el('button', { type: 'button', textContent: c.text }), badge);
         count(badge, c);
         return Object.assign(chip, { of: c.id });
       }));
@@ -429,18 +499,21 @@ function drawCells() {
   $('parts').style.height = `${(deepest + 1 + lanes.length) * ROW}px`;
   paintCells();
 }
-const notesOn = (p, within = false) => tally(V.prompts.filter((x) => x.node === p.id || (within && trail(x.node).some((q) => q.id === p.id))));
-/** How many notes are still open, or a quiet tick once all are finished. */
+const about = (p, within) => V.prompts.filter((x) => x.node === p.id || (within && trail(x.node).some((q) => q.id === p.id)));
+const notesOn = (p, within = false) => tally(about(p, within));
+/** How many notes are still open, or a quiet tick once all are finished. If one of them asks you something, that comes first. A click goes to them, one after the other. */
 function count(node, p, within) {
-  const { open, done, says } = notesOn(p, within);
+  const { open, asks, done, says } = notesOn(p, within), first = ordered(about(p, within))[0], shows = asks ? '?' : open || TICK;
   set(node, 'hidden', !open && !done);
-  set(node, 'title', says);
-  set(node, 'className', open ? '' : 'ticked');
-  if (node.open !== open) node.innerHTML = (node.open = open) || TICK;
+  set(node, 'title', first ? `${says}\n\n${inBrief(first.text)}` : '');
+  set(node, 'ariaLabel', `${p.text}: ${says}. Show in the spec`);
+  set(node, 'className', `count${asks ? ' asks' : open ? '' : ' ticked'}`);
+  if (node.shows !== shows) node.innerHTML = node.shows = shows;
+  node.onclick = (e) => { e.stopPropagation(); showNote(nextNote(about(p, within), shownLast)); };
 }
 function newCell(id) {
   const cell = el('div', { onclick: (e) => { if (e.shiftKey) return; choose(id); $('words').focus(); } });
-  const u = (cell.ui = { fold: el('button', { type: 'button', className: 'fold' }), name: el('button', { type: 'button', className: 'name' }), fact: el('span', { className: 'fact' }), count: el('b'), said: el('span', { className: 'said' }) });
+  const u = (cell.ui = { fold: el('button', { type: 'button', className: 'fold' }), name: el('button', { type: 'button', className: 'name' }), fact: el('span', { className: 'fact' }), count: el('button', { type: 'button' }), said: el('span', { className: 'said' }) });
   u.fold.innerHTML = CHEVRON;
   u.fold.onclick = (e) => { e.stopPropagation(); if (!folded.delete(id)) folded.add(id); keepPlace(() => remember('folded', [...folded])); };
   cell.append(el('span', { className: 'label' }, u.fold, u.name, u.fact, u.count), u.said);
@@ -449,8 +522,8 @@ function newCell(id) {
 /** How a render goes, in a few words: { work, progress, left, quiet }. One that has said nothing for minutes may never finish. */
 const going = ({ work, progress, left, quiet }) => (work === 'waiting' ? work : work === 'paused' ? 'held' : quiet > 180 ? `stuck? Nothing for ${lasts(quiet)}` : [progress ? `${Math.round(progress * 100)}%` : left === undefined && 'starting', left !== undefined && `${lasts(left)} left`].filter(Boolean).join(', '));
 function fact(node, p, inside = 0) {
-  const row = p.job && V.queue.find((r) => r.key === `part:${p.id}`), now = row ? words(row, V.paused) : p.job && going({ ...p, work: p.job }), text = row ? inShort(row) : p.job ? now : p.error ? 'failed' : p.stale ? 'out of date' : p.pass ? p.pass : inside ? `${inside} parts` : '';
-  set(node, 'title', p.pass ? `This is the ${p.pass} version. The next one: ${p.made?.enough ? 'you stopped it' : now || 'waiting for its turn'}.` : now || '');
+  const row = p.job && V.queue.find((r) => r.key === `part:${p.id}`), now = row ? words(row, V.paused) : p.job && going({ ...p, work: p.job }), text = row ? inShort(row) : p.job ? now : p.error ? 'failed' : p.stale ? 'out of date' : p.pass ? p.pass : p.made?.rough ? 'rough' : inside ? `${inside} parts` : '';
+  set(node, 'title', p.pass ? `This is the ${p.pass} version. The next one: ${p.made?.enough ? 'you stopped it' : now || 'waiting for its turn'}.` : now || roughly(p));
   set(node, 'textContent', text);
   set(node, 'hidden', !text);
   set(node, 'className', `fact${p.error && !p.job ? ' bad' : ''}`);
@@ -473,7 +546,7 @@ function soundLine(node, p) {
 function paintCells() {
   const here = T.total ? partAt(frame) : null, on = new Set(here ? trail(here.id).map((p) => p.id) : []);
   for (const [id, cell] of rows) set(cell, 'className', ['cell', ...cell.kinds, on.has(id) && 'on', aim.level === id && 'aimed'].filter(Boolean).join(' '));
-  for (const n of $('parts').querySelectorAll('.sound, .said button')) n.classList.toggle('aimed', aim.level === n.of);
+  for (const n of $('parts').querySelectorAll('.sound, .chip')) n.classList.toggle('aimed', aim.level === n.of);
 }
 
 /** Pictures and times, only where the timeline is scrolled to: a long film has thousands. */
@@ -631,13 +704,17 @@ function spot(p) {
 }
 function drawMarks() {
   // Prompts on a whole part are counted on its own cell.
-  $('marks').replaceChildren(...V.prompts.filter((p) => p.frame || p.range).sort((x, y) => (y.state === 'done') - (x.state === 'done')).flatMap((p) => { // open ones lie on top
-    const s = T.total && spot(p);
-    if (!s) return [];
-    const m = el('button', { className: `${p.range ? 'over' : 'at'} ${p.state}`, title: `${p.text}\n\n${says(p)}`, ariaLabel: `Prompt: ${p.text}. ${says(p)}`, innerHTML: FACES[p.stage] ?? '', onclick: (e) => e.shiftKey || visit(p) });
-    if (p.range) place(m, xOf(s.start), Math.max(4, xOf(s.end) - xOf(s.start))); else place(m, (xOf(s.start) + xOf(s.start + 1)) / 2);
-    return [m];
-  }));
+  const all = V.prompts.filter((p) => T.total && (p.frame || p.range) && spot(p)).map((p) => { const s = spot(p); return { p, s, x: p.range ? xOf(s.start) : (xOf(s.start) + xOf(s.start + 1)) / 2 }; });
+  const at = document.activeElement?.closest?.('#marks button')?.of; // you may be going through them with the keyboard
+  $('marks').replaceChildren(...[all.filter((m) => m.p.range), all.filter((m) => m.p.frame)].flatMap((kind) => stacks(kind)).sort((a, b) => a[0].x - b[0].x).flatMap((stack) => stack.map(({ p, s, x }) => {
+    const here = ordered(stack.map((m) => m.p)), many = here.length > 1 ? `\n\n${here.length} prompts here. Click again for the next.` : '';
+    const say = p.stage === 'ask' ? `${p.asks.at(-1).q}\n\nAbout: ${inBrief(p.text)}` : inBrief(p.text);
+    const m = el('button', { className: `${p.range ? 'over' : 'at'} ${p.state}${p.stage === 'ask' ? ' asks' : ''}`, title: `${say}\n\n${says(p)}${many}`, ariaLabel: `Prompt: ${say}. ${says(p)}. Show in the spec`, innerHTML: FACES[p.stage] ?? '', onclick: (e) => e.shiftKey || showNote(nextNote(here, shownLast)) });
+    m.style.zIndex = p.stage === 'ask' ? 3 : p.state === 'done' ? 0 : p === here[0] ? 2 : 1; // the one a click goes to first lies on top
+    if (p.range) place(m, x, Math.max(4, xOf(s.end) - x)); else place(m, x);
+    return Object.assign(m, { of: p.id });
+  })));
+  if (at) [...$('marks').children].find((m) => m.of === at)?.focus({ preventScroll: true });
 }
 
 /** Go to a part and aim the next prompt at all of it. */
@@ -729,17 +806,67 @@ function showBox(next) {
   drawTarget();
 }
 function clearBox() { large?.end(); if (!box) return; box = null; drawTarget(); }
-/** What is in the box, as large as it fits and drawn anew where the part's command can. The prompt stays about the box. */
-let large = null;
+/**
+ * What is in the box, as large as it fits and at once, and then drawn anew: live by a part that can fly, or by the part's
+ * command, only this area or else the whole frame. It says how that goes. The prompt stays about the box.
+ */
+let large = null; // { at, box, live, full, shot, end, say, show, begun }, where `shot` is what the server says of its picture
 function enlarge() {
   large?.end();
   flight?.end();
-  const full = !$('shot').hidden && eye?.shot?.state === 'done'; // it is as good as it gets
-  large = closeup({ screen: $('screen'), source: full ? $('shot') : video, called: !full ? 'the preview' : eye.shot.plain ? 'the clip' : 'this frame at full quality', box, at: !full && canFly() ? inClip(frame) : null, ended: () => { large = null; } });
+  const full = !$('shot').hidden && eye?.shot?.state === 'done', live = !full && canFly(), mine = { at: inClip(frame), box, live, full, shot: null, shown: '' };
+  large = Object.assign(mine, closeup({
+    screen: $('screen'), source: full ? $('shot') : video, box, at: live ? mine.at : null, less: without(hidesOf(mine.at.clip).filter((h) => offNow().includes(h.name)).map((h) => h.label)), again: enlarge,
+    ended() { if (large === mine) large = null; leaveArea(mine.shot); drawEye(); },
+  }));
+  if (live) drawLarge(); else askArea(mine);
+}
+/** Nobody looks at this picture any more, so it need not be drawn, unless the eye wants the same one. */
+const leaveArea = (shot) => { if (shot && shot.key !== eye?.shot?.key && shot.key !== large?.shot?.key) stopShot(shot); };
+async function askArea(mine) {
+  Object.assign(mine, { shot: null, failed: false });
+  drawLarge();
+  if (saved) { await saved; if (large !== mine) return; }
+  const { x, y, w, h } = mine.box, shot = await post('/frame', { ...mine.at, box: [x, y, w, h] });
+  if (large !== mine) return leaveArea(shot);
+  if (shot) mine.shot = shot; else mine.failed = true;
+  drawLarge();
+}
+const by = ({ width, height }) => `${width} × ${height}`;
+function drawLarge() {
+  const mine = large, shot = mine?.shot;
+  if (!mine || !V) return;
+  const row = V.queue.find((r) => r.key === (mine.live ? `live:${page}` : `shot:${shot?.key}`)), again = () => askArea(mine), first = mine.full ? 'Cut from the frame at full quality' : 'Still the preview';
+  drawRough();
+  if (mine.live) { if (!mine.begun()) mine.say(`Still the preview. ${row && row.work !== 'rendering' ? words(row, V.paused) : 'Opening the scene'}. Esc goes back`); return; }
+  // Its pictures as they come. They are the area itself, or a whole frame to cut it out of.
+  const src = shot?.state === 'done' ? `/shot/${shot.key}/area.png` : shot?.look ? `/look/${shot.look}` : '';
+  if (src && src !== mine.shown) {
+    mine.shown = src;
+    const image = new Image();
+    image.onload = () => { if (large === mine && mine.shown === src) { mine.show(image, shot.box ? undefined : mine.box); mine.sharp = shot.state === 'done' && !shot.plain; drawRough(); } };
+    image.src = src;
+  }
+  if (mine.failed) return mine.say(`${first}. A better picture could not be asked for`, again);
+  if (!shot) return mine.say(`${first}. Asking for a sharp one`);
+  if (shot.state === 'gone') return mine.say('Stopped, so this is not at full quality', again);
+  if (shot.state === 'failed') return mine.say(`It could not be drawn: ${shot.error.replace(/^\w*Error: /, '')}`, again);
+  if (shot.plain) return mine.say(`This part is only here as a file, so this is its best picture${shot.size.height < V.size[1] * 0.9 ? `: ${by(shot.size)}, in a video of ${V.size.join(' × ')}` : ''}. Esc goes back`);
+  if (shot.state === 'done') return mine.say(`Full quality, ${shot.box ? by(shot.size) : `cut from the whole frame of ${by(shot.size)}`}${without(shot.off)}. Esc goes back`);
+  const p = row ? Math.max(progressOf(row), shot.progress) : shot.progress;
+  mine.say([shot.look ? '' : `${first}. `, row ? words({ ...row, progress: p }, V.paused) : p ? 'Saving it' : 'Asking for a sharp one', without(shot.off), shot.whole ? `. Its command can only draw the whole part, ${shot.whole} frames` : '', '. Esc goes back'].join(''));
+}
+/** A sign on what is not the final look: a file that is small or that the agent called rough, or the first quick pass. */
+const roughly = (p) => (p?.made?.rough ? (p.made.height < V.size[1] * 0.9 ? `This part is a small file for now, ${by(p.made)} in a video of ${V.size.join(' × ')}` : 'The agent says that this is not the final look yet') : p?.pass === 'rough' ? 'The first, quick version. Better ones follow by themselves' : '');
+function drawRough() {
+  const seg = V && T.total ? segAt(frame) : null, why = seg && !flight && !sharp && !large?.sharp && !(large?.live && large.begun()) && !(eye?.shot?.state === 'done' && !eye.shot.plain) ? roughly(partOf(seg.id)) : '';
+  set($('rough'), 'hidden', !why);
+  set($('rough'), 'title', why);
 }
 const pointIn = (e) => { const r = $('screen').getBoundingClientRect(); return { x: Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)), y: Math.max(0, Math.min(1, (e.clientY - r.top) / r.height)) }; };
 $('screen').addEventListener('pointerdown', (e) => {
   if (!T.total || e.button) return;
+  if ($('grid-menu').matches(':popover-open')) return; // this click only closes the menu
   drawing = { ...pointIn(e), playing: wantPlay };
   $('screen').setPointerCapture(e.pointerId);
 });
@@ -881,7 +1008,7 @@ function dress(lines, caret) {
   for (const p of V.prompts) if (p.state !== 'done') under(p.node, noteFor(p));
   const done = Map.groupBy(V.prompts.filter((p) => p.state === 'done'), (p) => p.node);
   for (const [node, list] of done) under(node, pileFor(node, list));
-  for (const id of notes.keys()) if (!V.prompts.some((p) => p.id === id && p.state !== 'done')) notes.delete(id);
+  for (const id of notes.keys()) if (!V.prompts.some((p) => p.id === id && p.state !== 'done')) { notes.delete(id); replies.delete(id); }
   for (const id of piles.keys()) if (!done.has(id)) piles.delete(id);
   queueMicrotask(() => { placeAsk(); markWords(words); });
   return { look: (i) => looks[i].filter(Boolean).join(' '), above, below };
@@ -940,10 +1067,62 @@ function whereOf(p) {
 const standing = (p) => el('span', { className: `stands ${p.stage}`, title: says(p), innerHTML: `${FACES[p.stage]}${WORDS[p.stage]}` });
 /** What you wrote: the words of a prompt, or the lines you changed in the spec. */
 const wrote = (p, name = '') => (p.edit ? changesList(p.edit) : el('p', { className: name, textContent: p.text }));
+/** What the agent asked about it before, with what you answered. */
+const talk = (asks = []) => asks.map((q) => el('div', { className: 'talk' }, el('p', { textContent: q.q }), el('p', { className: q.answer === undefined ? 'state' : 'answer', textContent: q.answer ?? 'Not answered' })));
+const replies = new Map(); // the field you answer in, by note: what you typed stays when the note around it is drawn again
+/** The question that waits for you, and where you answer it. */
+function question(p) {
+  const { q, choices = [], at } = p.asks.at(-1), field = replies.get(p.id) ?? el('textarea', { rows: 1, ariaLabel: 'Your answer' }), send = el('button', { className: 'mine', type: 'button', textContent: 'Answer', title: 'Send your answer to the agent (Enter)' });
+  replies.set(p.id, field);
+  field.placeholder = choices.length ? 'Or in your own words' : 'Your answer';
+  let sending = false;
+  const give = async (choice) => {
+    const text = [choice, field.value.trim()].filter(Boolean).join('\n'); // what you wrote goes along with a choice
+    if (!text) return field.focus();
+    if (sending) return;
+    sending = true;
+    if (await post('/answer', { id: p.id, at, text })) { replies.delete(p.id); told(); }
+    sending = false;
+  };
+  send.onclick = () => give();
+  field.oninput = () => { send.disabled = !field.value.trim(); };
+  field.oninput();
+  field.onkeydown = (e) => { if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return; e.preventDefault(); give(); };
+  if (document.activeElement === field) { // it moves to another note, and you go on typing there
+    const { selectionStart: from, selectionEnd: to } = field;
+    queueMicrotask(() => { field.focus({ preventScroll: true }); field.setSelectionRange(from, to); });
+  }
+  return [el('p', { className: 'question', textContent: q }), choices.length ? el('div', { className: 'choices' }, ...choices.map((c) => el('button', { type: 'button', textContent: c, onclick: () => give(c) }))) : null, el('div', { className: 'row' }, field, send)];
+}
+let shownLast = null; // the note you went to last
+/** Go to a note in the spec from somewhere else: what a click on it there does, and it lights up where it is. A question is ready to be answered. */
+function showNote(p) {
+  shownLast = p.id;
+  if (!specShows()) setOpen(true);
+  visit(p);
+  const pile = p.state === 'done' && piles.get(p.node), note = pile ? [...pile.children].find((n) => n.of === p.id) : notes.get(p.id);
+  if (pile) pile.open = true;
+  if (!note) return;
+  note.scrollIntoView({ block: 'center' });
+  for (const n of document.querySelectorAll('.lit')) n.classList.remove('lit'); // only one at a time
+  void note.offsetWidth; // so that it lights up again when it still did
+  note.classList.add('lit');
+  clearTimeout(note.dims);
+  note.dims = setTimeout(() => note.classList.remove('lit'), 2000);
+  replies.get(p.id)?.focus({ preventScroll: true });
+}
+const asking = () => V.prompts.filter((p) => p.stage === 'ask').sort((x, y) => x.asks.at(-1).at - y.asks.at(-1).at);
+$('questions').onclick = () => { const p = nextNote(asking(), shownLast); if (p) showNote(p); };
+function drawQuestions() {
+  const n = asking().length;
+  $('questions').hidden = !n;
+  set($('questions').children[1], 'textContent', String(n));
+  set($('questions').lastElementChild, 'textContent', n > 1 ? 'questions for you' : 'question for you');
+}
 function noteFor(p) {
-  const key = JSON.stringify([p.stage, p.readAt, p.onAt, p.renderAt, p.state === 'draft' ? '' : p.text, spot(p), p.still ? '' : partOf(p.node)?.thumb]), had = notes.get(p.id);
+  const key = JSON.stringify([p.stage, p.asks, p.readAt, p.onAt, p.renderAt, p.state === 'draft' ? '' : p.text, spot(p), p.still ? '' : partOf(p.node)?.thumb]), had = notes.get(p.id);
   if (had?.key === key) return had;
-  const note = island('div', `note ${p.state}`, whereOf(p));
+  const note = island('div', `note ${p.state}${p.stage === 'ask' ? ' asks' : ''}`, whereOf(p));
   note.key = key;
   if (p.state === 'draft') {
     let kept = p.text;
@@ -960,7 +1139,8 @@ function noteFor(p) {
     note.append(field, el('div', { className: 'row' },
       el('button', { className: 'bare', type: 'button', textContent: 'Delete', onclick: () => post(`/prompts/${p.id}`, {}, 'DELETE') }),
       el('button', { className: 'bare', type: 'button', textContent: 'Send now', title: 'Send it to the agent now (Ctrl + Enter)', onclick: send }), save));
-  } else note.append(wrote(p), standing(p));
+  } else if (p.stage === 'ask') note.append(...[wrote(p), ...talk(p.asks.slice(0, -1)), standing(p), ...question(p)].filter(Boolean));
+  else note.append(wrote(p), ...talk(p.asks), standing(p));
   notes.set(p.id, note);
   return note;
 }
@@ -972,7 +1152,7 @@ function pileFor(node, list) {
   const latest = [...list].sort((x, y) => y.doneAt - x.doneAt), many = list.length > 1;
   const title = el('summary', { title: many ? 'What the agent did' : says(latest[0]) }, many ? el('small', { textContent: `${list.length} finished` }) : null, el('span', { textContent: latest[0].reply || latest[0].text }));
   title.insertAdjacentHTML('afterbegin', FACES.done);
-  const pile = island('details', `note done${many ? ' many' : ''}`, title, ...latest.map((p) => el('div', {}, whereOf(p), wrote(p, 'asked'), el('p', { textContent: p.reply || 'Done.' }),
+  const pile = island('details', `note done${many ? ' many' : ''}`, title, ...latest.map((p) => el('div', { of: p.id }, whereOf(p), wrote(p, 'asked'), ...talk(p.asks), el('p', { textContent: p.reply || 'Done.' }),
     ...(p.spec?.length ? [el('p', { className: 'state', textContent: 'The agent updated the spec:' }), changesList(p.spec)] : []),
     el('div', { className: 'row' }, el('button', { className: 'bare', type: 'button', textContent: 'Clear', onclick: () => post(`/prompts/${p.id}`, {}, 'DELETE') }),
       el('button', { className: 'bare', type: 'button', textContent: 'Not right yet', title: 'Write about it again', onclick: () => again(p) })))));
@@ -1262,7 +1442,7 @@ setSpeed(1);
 $('sound').onclick = () => { muted = !muted; a.muted = b.muted = muted; $('sound').classList.toggle('off', muted); $('sound').setAttribute('aria-label', muted ? 'Unmute' : 'Mute'); };
 
 document.addEventListener('keydown', (e) => {
-  if (document.querySelector('dialog[open]') || (document.querySelector(':popover-open') && (e.key === 'Escape' || e.target.closest?.('#queue')))) return; // the menu closes by itself
+  if (document.querySelector('dialog[open]') || (document.querySelector(':popover-open') && (e.key === 'Escape' || e.target.closest?.('#queue, #grid-menu')))) return; // a menu closes by itself
   if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b') { e.preventDefault(); setOpen(!open); return; }
   if (e.target.matches('input, textarea, select, [contenteditable]') || e.ctrlKey || e.metaKey || e.altKey) return;
   if (stepKey(e.key)) stepBy(stepKey(e.key), e.shiftKey);
@@ -1270,14 +1450,17 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === '+' || e.key === '=') zoomBy(1.6);
   else if (e.key === '-') zoomBy(1 / 1.6);
   else if (e.key.toLowerCase() === 'v') $('eye').onclick();
+  else if (e.key.toLowerCase() === 'g' && !$('grid').hidden) grid.toggle();
   else if (e.key.toLowerCase() === 'f') $('fly').onclick();
   else if (e.key.toLowerCase() === 'i') { showMade = !showMade; remember('made', showMade); drawMade(); }
+  else if (e.key === 'Escape' && grid.isOpen()) grid.close();
   else if (e.key === 'Escape' && eye) closeEye(true);
   else if (e.key === 'Escape') { aim = { level: 'frame' }; clearBox(); drawTarget(); }
   else return;
   e.preventDefault();
 });
 new ResizeObserver(() => { if (V) drawTimeline(); }).observe($('strip'));
+new ResizeObserver(() => { if (V && eye) drawHides(); }).observe($('desk'));
 
 // ------------------------------------------------------------------ live
 
@@ -1295,7 +1478,10 @@ function draw() {
   $('agent').title = V.agent === 'away' ? 'Run /videospec in your agent. Anything you send waits until then.' : doing.map((p) => `${p.text}: ${p.note}`).join('\n');
   $('sound').hidden = !V.timeline.audio;
   $('open-settings').hidden = false;
+  $('grid').hidden = !V.timeline.total || V.grid === undefined; // a server from before does not know it
   queue.take(V.queue, V.paused);
+  grid.tell();
+  drawQuestions();
   drawFly();
   drawEye();
   drawMade();
@@ -1309,7 +1495,7 @@ function draw() {
   drawOutbox();
 }
 const queue = menu({ button: $('open-queue'), panel: $('queue'), act: (key, what) => post('/queue', { key, do: what }) });
-setInterval(() => { if (!V) return; queue.draw(); if (eye) drawEye(); }, 1000); // so that the times count down
+setInterval(() => { if (!V) return; queue.draw(); if (eye) drawEye(); drawLarge(); grid.tell(); }, 1000); // so that the times count down
 setOpen(open);
 const live = new EventSource('/events');
 live.addEventListener('state', (e) => {
@@ -1325,6 +1511,8 @@ live.addEventListener('work', (e) => {
   V.queue = line;
   queue.take(line, V.paused);
   drawEye();
+  drawLarge();
+  grid.tell();
   for (const [id, now] of Object.entries(parts)) {
     const p = partOf(id), cell = rows.get(id);
     if (p?.made && now.sharpening) p.made.sharpening = now;

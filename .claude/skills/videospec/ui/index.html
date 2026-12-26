@@ -12,6 +12,7 @@
 <header>
   <h1 id="title"></h1>
   <p id="agent" role="status"></p>
+  <button id="questions" title="The agent waits for an answer. Click to see the question" hidden><i class="face ask" aria-hidden="true">?</i><b></b><span></span></button>
   <div id="final" role="status"></div>
   <button id="open-queue" popovertarget="queue" title="What renders, and what waits" hidden><svg viewBox="0 0 16 16"><path d="M2.5 4h11M2.5 8h11M2.5 12h6.5"/></svg><span></span><b></b></button>
   <div id="queue" popover aria-labelledby="queue-title"><h2 id="queue-title">Renders</h2><ol></ol><p>Nothing renders right now.</p></div>
@@ -28,6 +29,7 @@
         <video playsinline preload="auto"></video>
         <img id="shot" alt="This frame at full quality" draggable="false" hidden>
         <div id="box" hidden></div>
+        <span id="rough" hidden>Rough</span>
         <p id="shot-words" role="status" hidden></p>
         <p id="empty" hidden></p>
         <div id="made" hidden></div>
@@ -63,7 +65,25 @@
     <label class="frame"><span class="word">Frame</span> <input id="frame" inputmode="numeric" autocomplete="off" aria-label="Go to frame"> <span id="total"></span></label>
     <select id="speed" aria-label="Speed" title="Speed"></select>
     <button id="sound" aria-label="Mute" title="Sound" hidden><svg viewBox="0 0 16 16"><path d="M2.5 6v4h2.5l3.5 3V3L5 6z"/><path class="waves" d="M11 5.5q2 2.5 0 5M13 3.8q3.2 4.2 0 8.4"/></svg></button>
-    <button id="eye" aria-pressed="false" disabled><svg viewBox="0 0 16 16"><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/></svg><span></span></button>
+    <div class="eye">
+      <button id="eye" aria-pressed="false" disabled><svg viewBox="0 0 16 16"><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/></svg><span></span></button>
+      <button id="grid" class="icon" popovertarget="grid-menu" aria-label="Grid of frames" title="The frames around this one, in a grid (G)" hidden><svg viewBox="0 0 16 16"><path d="M2.5 3.5h11v9h-11zM6.2 3.5v9M9.8 3.5v9M2.5 8h11"/></svg></button>
+      <form id="grid-menu" popover aria-labelledby="grid-title">
+        <h2 id="grid-title">Grid of frames</h2>
+        <div class="counts">
+          <label for="grid-across">Across</label><span><button type="button" aria-label="Fewer across">−</button><input id="grid-across" name="across" inputmode="numeric" autocomplete="off"><button type="button" aria-label="More across">+</button></span>
+          <label for="grid-down">Down</label><span><button type="button" aria-label="Fewer down">−</button><input id="grid-down" name="down" inputmode="numeric" autocomplete="off"><button type="button" aria-label="More down">+</button></span>
+          <label for="grid-gap" title="1 is every frame, 2 is every 2nd">Gap</label><span><button type="button" aria-label="Smaller gap">−</button><input id="grid-gap" name="gap" inputmode="numeric" autocomplete="off"><button type="button" aria-label="Larger gap">+</button></span>
+        </div>
+        <div class="where"><div class="seats" role="radiogroup" aria-label="Where the current frame sits"></div><small>Current frame</small></div>
+        <fieldset aria-label="Quality"><label><input type="radio" name="quality" value="preview">Preview</label><label><input type="radio" name="quality" value="full">Full quality</label></fieldset>
+        <label class="area"><input type="checkbox" name="area" role="switch"> Only the marked area</label>
+        <p class="says" role="status"></p>
+        <p class="time"></p>
+        <button type="submit" class="solid" autofocus>Make grid</button>
+      </form>
+      <div id="hides" role="group" aria-label="In this picture" inert><div></div></div>
+    </div>
     <button id="fly" title="Move through this moment with the camera in your hands (F)" hidden><svg viewBox="0 0 16 16"><path d="M8 2v12M2 8h12M6.2 3.8L8 2l1.8 1.8M6.2 12.2L8 14l1.8-1.8M3.8 6.2L2 8l1.8 1.8M12.2 6.2L14 8l-1.8 1.8"/></svg><span>Fly through</span></button>
     <div id="zoom" role="group" aria-label="Timeline">
       <button id="zoom-out" aria-label="Zoom out" title="Zoom out (Ctrl + scroll, or −)"><svg viewBox="0 0 16 16"><path d="M3.5 8h9"/></svg></button>
@@ -153,6 +173,7 @@
       <dt>J L</dt><dd>One second back or forward, or ten with Shift</dd>
       <dt>Shift + click</dt><dd>On the timeline: from here to there</dd>
       <dt>V</dt><dd>See the frame on screen at full quality, and go back</dd>
+      <dt>G</dt><dd>The frames around the one on screen, in a grid</dd>
       <dt>F</dt><dd>Fly through the moment on screen, in parts that can</dd>
       <dt>Ctrl + scroll</dt><dd>Zoom the timeline, or + and −</dd>
       <dt>Enter</dt><dd>Save the prompt for later</dd>

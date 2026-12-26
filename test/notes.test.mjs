@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { FACES, WORDS, says, tally, when } from '../.claude/skills/videospec/ui/notes.js';
+import { FACES, WORDS, inBrief, nextNote, ordered, says, stacks, tally, when } from '../.claude/skills/videospec/ui/notes.js';
 
 const TOOL = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '.claude', 'skills', 'videospec', 'videospec.mjs');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'videospec-test-')), data = path.join(dir, '.videospec', 'film'), saved = path.join(data, 'state.json');
@@ -48,15 +48,15 @@ test('it says where a note stands, and nothing it does not know', () => {
   assert.equal(says({ stage: 'read', seenAt: at(10, 41) }, now), 'Read 10:41', 'a server from before says it like this');
   assert.deepEqual(['sent', 'read', 'work', 'done'].map((stage) => says({ stage })), ['Sent, not read yet', 'Read', 'Being worked on', 'Done'], 'from before the times were kept');
   assert.equal(WORDS.sent, 'Pending');
-  assert.deepEqual([Object.keys(FACES), Object.keys(WORDS)], Array(2).fill(['sent', 'read', 'work', 'render', 'done']));
-  assert.equal(new Set(Object.values(FACES)).size, 5, 'no two stages look the same');
+  assert.deepEqual([Object.keys(FACES), Object.keys(WORDS)], Array(2).fill(['sent', 'read', 'ask', 'work', 'render', 'done']));
+  assert.equal(new Set(Object.values(FACES)).size, 6, 'no two stages look the same');
 });
 
 test('a part counts only its open notes', () => {
   const list = (...stages) => stages.map((stage) => ({ stage }));
-  assert.deepEqual(tally(list('draft', 'sent', 'read', 'work', 'work', 'render', 'done')), { open: 6, done: 1, says: '1 not sent, 1 pending, 1 read, 2 being worked on, 1 rendering, 1 finished' });
-  assert.deepEqual(tally(list('done', 'done')), { open: 0, done: 2, says: '2 finished' });
-  assert.deepEqual(tally([]), { open: 0, done: 0, says: '' });
+  assert.deepEqual(tally(list('draft', 'sent', 'read', 'work', 'work', 'render', 'done')), { open: 6, asks: 0, done: 1, says: '1 not sent, 1 pending, 1 read, 2 being worked on, 1 rendering, 1 finished' });
+  assert.deepEqual(tally(list('done', 'done')), { open: 0, asks: 0, done: 2, says: '2 finished' });
+  assert.deepEqual(tally([]), { open: 0, asks: 0, done: 0, says: '' });
 });
 
 test('a note stays pending until the agent says that it read it, and is at work once somebody begins', { timeout: 40e3 }, async () => {
@@ -189,4 +189,23 @@ test('a change to the spec goes through the same stages, one entry for each part
   assert.match((await cli('sync')).text, /e3/, 'taken without wait');
   const gone = await note('e3');
   assert.deepEqual([gone.stage, gone.text], ['sent', 'Removed: - two']);
+});
+
+test('a click on the symbols of one place goes through them, the ones that need you first', () => {
+  const note = (id, stage) => ({ id, stage, state: stage === 'done' ? 'done' : 'sent' }), here = [note('p1', 'done'), note('p2', 'sent'), note('p3', 'ask'), note('p4', 'work')];
+  assert.deepEqual(ordered(here).map((p) => p.id), ['p3', 'p2', 'p4', 'p1']);
+  const went = [];
+  for (let i = 0; i < 5; i++) went.push(nextNote(here, went.at(-1)).id);
+  assert.deepEqual(went, ['p3', 'p2', 'p4', 'p1', 'p3']);
+  assert.equal(nextNote(here, 'p99').id, 'p3', 'coming from somewhere else, the first');
+  assert.equal(nextNote([], 'p1'), undefined);
+});
+
+test('symbols that hide each other share one place, the others do not', () => {
+  const at = (...xs) => stacks(xs.map((x) => ({ x }))).map((s) => s.map((m) => m.x));
+  assert.deepEqual(at(100, 40, 100, 104), [[40], [100, 100, 104]]);
+  assert.deepEqual(at(10, 18, 26), [[10, 18], [26]], 'a row of them does not become one');
+  assert.deepEqual(at(), []);
+  assert.equal(inBrief('short'), 'short');
+  assert.equal(inBrief('a long note about the lamp', 10), 'a long not…');
 });

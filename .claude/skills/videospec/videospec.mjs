@@ -12,24 +12,31 @@ const HELP = `videospec: build a video from a markdown spec
   status                          the tree with ids, what is built, what is out of date, open prompts
   direction <id>...               these say something about the video and are not filmed (undo: direction off <id>..., or none if all of it is filmed)
   building <id> ["what"]          show in the UI that you are working on a part
-  render <id> [--mark child=sec]... [--full] -- <command with {out} {width} {height} {fps} {quality} {frame} {pass}>
+  render <id> [--mark child=sec]... [--full] [--can-hide "..."] -- <command with {out} {width} {height} {fps} {quality} {frame} {pass}>
                                   run the command, add the clip to the video, keep the command for later.
                                   A slow part comes back rough first and then gets sharper by itself (--full: wait for the best one)
                                   ({frame} is optional: 'all', or one frame number, and then {out} is a .png.
                                   A line "look <image>" in the output shows that picture until the frame is done.
-                                  {pass} is optional: 1 rough, 2, 3, 4 the full look, to spend less on the early ones)
+                                  {pass} is optional: 1 rough, 2, 3, 4 the full look, to spend less on the early ones.
+                                  {box} is optional: 'all', or x0,y0,x1,y1 from 0 to 1 and the top left: draw only that area of {frame}, to fill
+                                  {width} x {height}. The human sees what they enlarge much sooner with it.
+                                  --can-hide "motion=Motion blur,focus=Focus blur", before the --, gives the human a button for each beside a
+                                  picture at full quality. {off} in the command is what they switched off, like motion,focus, or none.
+                                  A video always gets none)
   render <id> | render all        run the kept command again
   run -- <command>                run anything else that is heavy, such as a test picture, in the same queue and under the same limit
   time [<id>...]                  see how long full quality takes: one frame of each part, so that the human knows before they render
   limit <percent>                 how much of the graphics card rendering may use, such as 50 while the human plays a game (100: all of it)
-  outside <key> --title "Full HD render" [--quality "1920x1080"] [--done 895 --of 2952] [--state drawing|waiting|done]
+  outside <key> --title "Full HD render" [--quality "1920x1080"] [--done 895 --of 2952] [--state drawing|waiting|paused|done]
        [--why "what it waits for"] [--left sec] [--starts sec] [--part <id> it is drawing now, so its prompts show it]
                                   show heavy work of a script of yours in the queue menu; call it every few seconds.
                                   It prints "hold" while the human waits for something here, so step aside then, or else "go"
   outside <key> done              it is finished
   pause | resume                  hold everything that renders where it is, or go on
-  use <id> <file> [-- <command>]  use an existing video file as the clip. The command (as for render) then draws its
-                                  single frames and the full quality video; without one they come from the file
+  use <id> <file> [--rough] [--can-hide "..."] [-- <command>]
+                                  use an existing video file as the clip. The command (as for render) then draws its
+                                  single frames, enlarged areas and the full quality video; without one they come from the file.
+                                  --rough: it is not the final look yet, and the app says so (it does by itself when the file is small)
   drop <id>                       remove a part's clip
   show made | show all            whether the timeline leaves out parts without a clip (the human can switch it there too)
   audio [id] <file> [take]...     lay a sound under a part, or the whole video; more files are takes to choose from
@@ -38,9 +45,12 @@ const HELP = `videospec: build a video from a markdown spec
   wait                            block until the human sends something, then print it
   sync [prompt]                   mark the spec as read; with a prompt id, record your spec edit on it
   read <prompt>...                you have read these prompts. Until then the human sees them as pending
+  ask <prompt> "question" [--choices "A|B|C"]
+                                  only when it is really unclear and a wrong guess would cost much. The human answers at the
+                                  prompt, and wait brings you the answer. Go on with everything else until then
   on <prompt>...                  you or a subagent begins on these now, which the human sees
   rendering <prompt>...           something outside of this app is drawing them (its own renders show by themselves); on takes it back
-  done <prompt> "what changed"    close a prompt. Changes to the spec that the human sent (e1, e2...) take read, on, rendering and done too
+  done <prompt> "what changed"    close a prompt. Changes to the spec that the human sent (e1, e2...) take read, ask, on, rendering and done too
   final <height> [id]             full quality render, same as the button in the UI
         [--from sec] [--to sec] [--fps 60] [--format mp4|h265|webm|mov|gif|png] [--silent]
         [--quality best|balanced|small] or [--under MB]
@@ -60,8 +70,9 @@ for (let i = 0; i < own.length; i++) {
   else if (a === '--no-browser') flags.browser = false;
   else if (a === '--silent') flags.sound = false;
   else if (a === '--full') flags.full = true;
+  else if (a === '--rough') flags.rough = true;
   else if (a === '-h' || a === '--help') flags.help = true;
-  else if (/^--(size|fps|preview|jobs|port|format|quality|under|from|to|title|done|of|state|why|left|starts|part)$/.test(a)) flags[a.slice(2)] = own[++i];
+  else if (/^--(size|fps|preview|jobs|port|format|quality|under|from|to|title|done|of|state|why|left|starts|part|choices|can-hide)$/.test(a)) flags[a.slice(2)] = own[++i];
   else args.push(a);
 }
 const name = args.shift();

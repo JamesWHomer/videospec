@@ -75,8 +75,9 @@ test('a render can be moved to the front and stopped, and stays stopped', { time
   assert.equal((await web('/queue', { key: other.key, do: 'stop' })).status, 200);
   await cli('resume');
   assert.match((await both).find((r) => r.text.startsWith(other.what)).text, /the human stopped this in the app/);
+  // Between two passes the queue is empty for a moment, so wait for the last one itself.
+  await until('the one that was not stopped is as good as it gets', () => JSON.parse(fs.readFileSync(path.join(data, 'state.json'), 'utf8')).clips[last.what].pass === 3);
   await calm();
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(data, 'state.json'), 'utf8')).clips[last.what].pass, 3, 'the one that was not stopped got as good as it gets');
 
   await cli('render', 'two', ...make('two', 120, 600));
   const sharper = await until('a sharper one', async () => (await rows()).find((r) => r.id === 'two' && r.quality !== 'rough'));

@@ -324,18 +324,34 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
   const oneFrame = (clip) => !!clip.command && JSON.stringify(withFrame(clip.command)).includes('{frame}');
   /** Can this part's command show one moment live, for the human to fly through? */
   const flies = (clip) => !!clip.command && JSON.stringify(clip.command).includes('{live}');
+  /** Can this part's command draw one area of a frame alone? */
+  const oneArea = (clip) => oneFrame(clip) && JSON.stringify(clip.command).includes('{box}');
+  /** An area is drawn as large as a screen can show it. */
+  const areaSize = ([, , w, h]) => { const wide = w * S.size[0], high = h * S.size[1], k = Math.min(1600 / wide, 1000 / high), even = (n) => Math.max(16, Math.round((n * k) / 2) * 2); return { width: even(wide), height: even(high), fps: S.fps }; };
+  /** What a part's command can leave out of a picture, as the agent said it: "motion=Motion blur,focus=Focus blur". */
+  function hideable(said, command) {
+    if (said === undefined) return {};
+    if (said === 'none') return { hides: undefined };
+    const hides = String(said).split(',').map((one) => { const [, name, label] = one.match(/^\s*([a-z]\w*)\s*=\s*(\S.*?)\s*$/i) ?? []; if (!name || name === 'none' || label.length > 30) throw new Problem('--can-hide takes names and what to call them, like "motion=Motion blur,focus=Focus blur".'); return { name, label }; });
+    if (new Set(hides.map((h) => h.name)).size < hides.length) throw new Problem('--can-hide has a name twice.');
+    if (!JSON.stringify(command ?? '').includes('{off}')) throw new Problem('With --can-hide the command needs {off}: what the human switched off, with commas between, or none.');
+    return { hides };
+  }
+  /** What the human switched off, of what this part can leave out. Only for single pictures they look at: a video always has everything. */
+  const offIn = (clip) => (clip.hides ?? []).filter((h) => S.off?.includes(h.name));
+  const offText = (off) => off.map((h) => h.name).join() || 'none';
   /** A part's kept command with everything it asked for filled in. */
   const filled = (clip, values) => {
-    const fill = (s) => s.replace(/\{(out|width|height|fps|quality|frame|pass|live)\}/g, (_, k) => values[k]), command = withFrame(clip.command);
+    const all = { box: 'all', off: 'none', live: 0, ...values }, fill = (s) => s.replace(/\{(out|width|height|fps|quality|frame|pass|live|box|off)\}/g, (_, k) => all[k]), command = withFrame(clip.command);
     return Array.isArray(command) ? command.map(fill) : fill(command);
   };
   /** Run a part's kept command at some size, for all of it or one frame. Returns the file it made, or the finished file of a part that has only that. */
-  async function produce(clip, id, { size, quality, tag, pass = 4, on, onLook, settings = [], frame = 'all' }) {
+  async function produce(clip, id, { size, quality, tag, pass = 4, on, onLook, settings = [], frame = 'all', box = 'all', off = 'none' }) {
     if (!clip.command) return clip.file;
     const out = at('tmp', `${id}.${tag}.${frame === 'all' ? 'mp4' : 'png'}`);
     fs.rmSync(out, { force: true });
     let rest = ''; // output comes in pieces, not lines
-    await run(filled(clip, { out, ...size, quality, frame, pass, live: 0 }), {
+    await run(filled(clip, { out, ...size, quality, frame, pass, box, off }), {
       cwd: clip.cwd, signal: on.signal, started: on.started,
       // A line "look <image>" is what there is to see so far, and "settings Samples: 16" is what it is made with. "12/96" or "40%" anywhere else is progress.
       onText: (s) => {
@@ -534,7 +550,7 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     if (segments().length) assemble().catch(report);
   }
 
-  function settings({ preview, full, jobs: many, limit, paused, only }) {
+  function settings({ preview, full, jobs: many, limit, paused, only, off, grid }) {
     const whole = (n, min, max, what) => { if (!(Number.isInteger(n) && n >= min && n <= max)) throw new Problem(`${what} goes from ${min} to ${max}.`); return n; };
     if (preview !== undefined) whole(preview, 144, 2160, 'Preview quality');
     if (full !== undefined) S.full = whole(full, 144, 4320, 'Full quality');
@@ -542,6 +558,12 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     if (limit !== undefined) S.limit = whole(limit, 10, 100, 'The share of the graphics card');
     if (paused !== undefined) S.paused = paused ? (S.paused ?? Date.now()) : null;
     if (only !== undefined) S.only = !!only;
+    if (off !== undefined) { if (!Array.isArray(off) || off.length > 100 || off.some((n) => !/^[a-z]\w*$/i.test(n))) throw new Problem('What is switched off is a list of names.'); S.off = [...new Set(off)]; }
+    if (grid !== undefined) { // how the last grid was made, for the next one
+      const whole = (n, most) => Number.isInteger(n) && n >= 1 && n <= most, { across, down, gap, at: seat = null, full: best, area: only } = grid ?? {};
+      if (!whole(across, 10) || !whole(down, 8) || !whole(gap, 999) || (seat && !(Array.isArray(seat) && seat.length === 2 && seat.every((n) => Number.isInteger(n) && n >= 0 && n < 10)))) throw new Problem('A grid is 1 to 10 across, 1 to 8 down, with a gap of 1 to 999.');
+      S.grid = { across, down, gap, at: seat, full: !!best, area: !!only };
+    }
     renders.plan();
     if (preview !== undefined) resize(preview);
     changed();
@@ -558,6 +580,15 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     const ratio = middle(Object.keys(known).filter((id) => draft(S.clips[id])).map((id) => per(known[id]) / draft(S.clips[id]))) ?? 4, usual = middle([...Object.keys(known).map((id) => per(known[id])), ...(Object.keys(known).length ? [] : Object.values(S.clips).map(draft).filter(Boolean).map((d) => d * ratio))]);
     for (const [id, clip] of Object.entries(S.clips)) if (clip.command) { const d = draft(clip), a = known[id] ?? (d || usual ? { ms: (d ? d * ratio : usual) * 1e6, area: 1e6, guess: true } : null); if (a) out.set(id, a); }
     return out;
+  }
+  // How long single pictures of a part really took. They differ much: one frame is there already, and only has to be handed over, the next has to be drawn.
+  const sortOf = (off, boxed) => `${offText(off)}${boxed ? ' area' : ''}`;
+  const tookOne = (id, local, { width, height }, sort, ms) => { S.took ??= {}; S.took[id] = [...(S.took[id] ?? []).filter((t) => t.local !== local || t.sort !== sort), { local, sort, area: width * height, ms: Math.round(ms) }].slice(-80); };
+  /** So one more takes as long as the nearest of its sort did. Before there is one, it is what its part takes, or the longest that any picture of it took, or else what is usual in other parts. */
+  function pictureTime(id, local, size, sort) {
+    const here = (t) => ({ ...t, ms: t.ms * (0.1 + (0.9 * size.width * size.height) / t.area) }), all = (S.took?.[id] ?? []).map(here), near = all.filter((t) => t.sort === sort).sort((a, b) => Math.abs(a.local - local) - Math.abs(b.local - local))[0];
+    const usual = frameTime(id, size), known = [...all.map((t) => t.ms), ...(usual ? [(S.pace[id]?.begin ?? 0) + usual] : [])];
+    return near?.ms ?? (known.length ? Math.max(...known) : middle(Object.values(S.took ?? {}).flat().map((t) => here(t).ms)));
   }
   const fullOf = ({ width, height }) => `full ${width}x${height}`;
   /** Make one full quality frame from the middle of a part, only to see how long it takes. */
@@ -584,7 +615,7 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
   const tellShot = (shot) => push('shot', shot);
   for (const f of fs.readdirSync(at('tmp'))) if (f.startsWith('look-')) fs.rm(at('tmp', f), { force: true }, () => {});
   function tidyShots() {
-    const old = Object.values(S.shots).filter((x) => x.state === 'done').sort((x, y) => y.at - x.at).slice(60);
+    const old = Object.values(S.shots).filter((x) => x.state === 'done').sort((x, y) => y.at - x.at).slice(120);
     for (const shot of Object.values(S.shots)) {
       if (S.clips[shot.clip] && (S.clips[shot.clip].born ?? 0) === shot.born && !old.includes(shot)) continue;
       drawing.get(shot.key)?.stop();
@@ -593,19 +624,31 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
       fs.rm(shot.path, { force: true }, () => {});
     }
   }
-  /** Gives how it stands at once; the page hears of the rest. Quick when the command can make a frame alone; otherwise its whole part is rendered and the frame taken out. */
-  function shoot({ clip: id, local, height = S.full ?? Math.min(...S.size) }) {
+  /** What a picture is, before it is drawn: of which clip, how large, by which key it is kept. */
+  function pictureOf({ clip: id, local, height = S.full ?? Math.min(...S.size), box }) {
     if (!(height >= 144 && height <= 4320)) throw new Problem('Give a height between 144 and 4320, like 1080.');
     const seg = S.timeline.segs.find((s) => s.id === id), clip = S.clips[id];
     if (!seg || !clip || !(Number.isInteger(local) && local >= 0 && local < seg.frames)) throw new Problem('That frame is not in the video any more.');
-    const born = clip.born ?? 0, key = `${id}.${born}.${local}.${height}`, had = S.shots[key];
-    if (had?.state === 'rendering') { drawing.get(key)?.ask?.(); return had; }
-    if (had?.state === 'done' && fs.existsSync(had.path)) return had;
+    if (box !== undefined && !area(box)) throw new Problem('That is not an area of the picture.');
+    const boxed = box && oneArea(clip) ? box.map((n) => Math.round(n * 1e4) / 1e4) : null;
+    const off = offIn(clip), born = clip.born ?? 0, key = `${id}.${born}.${local}.${boxed ? `box-${boxed.join('-')}` : height}${off.length ? `.no-${off.map((h) => h.name).join('-')}` : ''}`; // a picture belongs to what was switched off in it
     // Without a command there is only the file, and nothing better to be had than its own frame.
-    const plain = !clip.command, alone = oneFrame(clip), size = plain && clip.made?.width ? { ...dims(height), width: clip.made.width, height: clip.made.height } : dims(height);
+    const plain = !clip.command, size = boxed ? areaSize(boxed) : plain && clip.made?.width ? { ...dims(height), width: clip.made.width, height: clip.made.height } : dims(height);
+    return { id, local, seg, clip, boxed, off, born, key, plain, alone: oneFrame(clip), size, there: S.shots[key]?.state === 'done' && fs.existsSync(S.shots[key].path) };
+  }
+  /**
+   * Gives how it stands at once; the page hears of the rest. Quick when the command can make a frame alone; otherwise its whole part is rendered and the frame taken out.
+   * With `box` [x, y, width, height] only that area is drawn, large, by a command that can. From any other the whole frame comes, and the page cuts it out.
+   * `grid` is the grid it is for, which waits while the human looks at a single picture.
+   */
+  function shoot(what, grid) {
+    const { id, local, seg, clip, boxed, off, born, key, plain, alone, size, there } = pictureOf(what), had = S.shots[key];
+    if (had?.state === 'rendering') { if (!grid) drawing.get(key)?.ask?.(); return had; }
+    if (there) return had;
     const abort = new AbortController(), signal = abort.signal, looks = [];
-    const shot = (S.shots[key] = { key, clip: id, local, born, state: 'rendering', progress: 0, title: `Frame ${seg.start + local}`, size, path: at('shots', `${key}.png`), at: Date.now(), ...(plain ? { plain } : alone ? {} : { whole: seg.frames }) });
-    const mine = { stop: () => abort.abort() };
+    const shot = (S.shots[key] = { key, clip: id, local, born, state: 'rendering', progress: 0, title: boxed ? 'The area you boxed' : `Frame ${seg.start + local}`, size, path: at('shots', `${key}.png`), at: Date.now(), ...(boxed ? { box: boxed } : {}), ...(off.length ? { off: off.map((h) => h.label) } : {}), ...(plain ? { plain } : alone ? {} : { whole: seg.frames }) });
+    // Once stopped it is gone at once, so that asking for it again starts it again.
+    const mine = { grid, stop() { if (S.shots[key] === shot) { delete S.shots[key]; tellShot({ key, state: 'gone' }); } abort.abort(); } };
     drawing.set(key, mine);
     let last = 0;
     /** The picture so far, copied, because the command may write over it or clear it away. */
@@ -619,26 +662,29 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     (async () => {
       let made;
       try {
-        if (plain) await picture(clip.file, local, shot.path, { ...size, signal }); // nothing heavy, so it need not wait for its turn
+        const cut = () => picture(clip.file, local, shot.path, { ...size, signal });
+        if (plain) await (grid ? (grid.turn = grid.turn.then(cut, cut)) : cut()); // nothing heavy, so it need not wait for its turn, but those of a grid come one after another
         else {
-          const task = renders.add({ rank: RANK.frame, human: true, signal, expect: () => { const ms = frameTime(id, size); return ms && (S.pace[id]?.begin ?? 0) + ms * (alone ? 1 : seg.frames); }, row: { key: `shot:${key}`, what: shot.title, quality: fullOf(size), stop: mine.stop } }, async (on) => {
+          const row = { key: `shot:${key}`, what: shot.title, quality: fullOf(size), stop: mine.stop }, sort = sortOf(off, boxed);
+          const task = renders.add({ rank: RANK.frame, human: true, cell: !!grid, order: grid ? grid.keys.length : 0, signal, expect: () => { if (alone) return pictureTime(id, local, size, sort); const ms = frameTime(id, size); return ms && (S.pace[id]?.begin ?? 0) + ms * seg.frames; }, row: grid?.row ?? row }, async (on) => {
             let began = null;
             shot.progress = 0;
             const heard = (p) => { on.heard(p); if (p !== undefined) { shot.progress = p * 0.95; began ??= on.active(); } if (Date.now() - last > 200) { last = Date.now(); tellShot(shot); } };
-            made = await produce(clip, id, { size, quality: 'final', tag: `frame-${++S.n}`, frame: alone ? local : 'all', onLook: alone ? onLook : undefined, on: { ...on, heard } });
-            learn(id, on.active() - (alone ? began ?? 0 : 0), alone ? 1 : seg.frames, size, alone ? began ?? 0 : 0);
+            made = await produce(clip, id, { size, quality: 'final', tag: `frame-${++S.n}`, frame: alone ? local : 'all', box: boxed ? [boxed[0], boxed[1], boxed[0] + boxed[2], boxed[1] + boxed[3]].map((n) => Math.min(1, Math.round(n * 1e4) / 1e4)).join() : undefined, off: offText(off), onLook: alone ? onLook : undefined, on: { ...on, heard } });
+            if (alone) tookOne(id, local, size, sort, on.active());
+            if (!boxed && !off.length && !mine.grid) learn(id, on.active() - (alone ? began ?? 0 : 0), alone ? 1 : seg.frames, size, alone ? began ?? 0 : 0);
             await picture(made, alone ? 0 : local, shot.path, { ...size, signal: on.signal });
           });
-          mine.ask = task.ask;
+          mine.ask = () => { mine.grid = null; task.ask(row); };
           await task.done;
         }
         Object.assign(shot, { state: 'done', progress: 1, at: Date.now() });
         tellShot(shot);
       } catch (e) {
-        delete S.shots[key];
-        tellShot(signal.aborted ? { key, state: 'gone' } : { ...shot, state: 'failed', error: e.message.trim().split('\n').at(-1) });
+        if (!signal.aborted) delete S.shots[key];
+        if (!signal.aborted) tellShot({ ...shot, state: 'failed', error: gist(e.message) });
       } finally {
-        drawing.delete(key);
+        if (drawing.get(key) === mine) drawing.delete(key);
         if (made) fs.rm(made, { force: true }, () => {});
         setTimeout(() => { for (const l of looks) fs.rm(at('tmp', `look-${l}`), { force: true }, () => {}); }, 5000).unref(); // a page may still be loading one
         changed();
@@ -646,6 +692,29 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     })();
     changed();
     return shot;
+  }
+
+  // A grid of neighbouring frames: each is a picture like any other, drawn one after another in the order the page gives them.
+  const grids = new Map(); // key -> { keys, row, turn, stop }, while something of it is drawn
+  /**
+   * `frames` are [{ clip, local }]. Gives { key, shots }, with nothing for a frame whose part can only be drawn as a whole: there the page keeps the preview.
+   * With `key`, the one it gave before, it goes on with that grid.
+   * With `ask` it only says what that would take: { ms, there, stay, off }, without `ms` while nobody knows. With `stop`, the key of one, that one is dropped.
+   */
+  function gridOf({ frames, box, ask, stop, key: again }) {
+    if (stop) { grids.get(stop)?.stop(); return {}; }
+    if (!Array.isArray(frames) || !frames.length || frames.length > 100) throw new Problem('A grid has 1 to 100 frames.');
+    const all = frames.map((f) => pictureOf({ clip: f?.clip, local: f?.local, box })), can = (p) => p.plain || p.alone;
+    if (ask) {
+      const left = all.filter((p) => can(p) && !p.there && !p.plain).map((p) => pictureTime(p.id, p.local, p.size, sortOf(p.off, p.boxed)));
+      return { ms: left.includes(undefined) ? undefined : Math.round(left.reduce((n, ms) => n + ms, 0)), there: all.filter((p) => p.there).length, stay: all.filter((p) => !can(p)).length, off: [...new Set(all.filter(can).flatMap((p) => p.off.map((h) => h.label)))] };
+    }
+    const known = grids.get(again), key = known ? again : `grid:${++S.n}`, grid = known ?? { keys: [], turn: Promise.resolve(), stop() { for (const k of this.keys) { const d = drawing.get(k); if (d?.grid === this) d.stop(); } } };
+    grid.keys = [];
+    grid.row ??= { key, what: `Grid of ${all.length} frames`, quality: fullOf(all.find(can)?.size ?? all[0].size), stop: () => grid.stop() };
+    for (const old of grids.keys()) if (!grids.get(old).keys.some((k) => drawing.get(k)?.grid)) grids.delete(old);
+    grids.set(key, grid);
+    return { key, shots: all.map((p, i) => { if (!can(p)) return null; const shot = shoot({ ...frames[i], box }, grid); grid.keys.push(shot.key); return { ...shot }; }) };
   }
 
   const flights = new Map(); // one for each page that has one open
@@ -661,13 +730,12 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     if (!flies(clip)) throw new Problem('This part cannot be drawn live.');
     const crop = box === undefined ? [0, 0, 1, 1] : area(box);
     if (!crop) throw new Problem('That is not an area of the picture.');
-    // An area is drawn as large as a screen can show it.
-    const [w, h] = [crop[2] * S.size[0], crop[3] * S.size[1]], k = Math.min(1600 / w, 1000 / h), even = (n) => Math.max(16, Math.round((n * k) / 2) * 2), size = box ? { width: even(w), height: even(h) } : dims(S.preview);
+    const size = box ? areaSize(crop) : dims(S.preview);
     flights.get(page)?.end();
     const abort = new AbortController(), out = lane(res);
     let heard = () => {}, trouble = null, shown = false, child = null, rest = null, begin = null;
     const wire = await door({ crop, ...(calm ? { samples: STILL } : {}) }, (head, data) => { shown = true; heard(); out.show(head, data); if (head.samples >= head.of) rest?.(); }, (e) => { trouble = e; abort.abort(); });
-    const values = { out: at('tmp', `${id}.live.png`), ...size, fps: S.fps, quality: 'preview', frame: local, pass: 4, live: wire.port };
+    const values = { out: at('tmp', `${id}.live.png`), ...size, fps: S.fps, quality: 'preview', frame: local, pass: 4, off: offText(box ? offIn(clip) : []), live: wire.port };
     const ended = new Promise((resolve, reject) => { begin = () => { begin = null; run(filled(clip, values), { cwd: clip.cwd, signal: abort.signal, started: (c) => { child = c; c.setMaxListeners(0); }, onText: () => heard() }).then(resolve, reject); }; abort.signal.addEventListener('abort', () => { if (begin) reject(new Error('Cancelled')); }); });
     ended.catch(() => {});
     let task = null;
@@ -693,7 +761,7 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     } catch (e) { if (!abort.signal.aborted) trouble = e; }
     wire.close();
     if (flights.get(page) === mine) flights.delete(page);
-    out.end(trouble && { error: `The scene could not be shown. ${trouble.message.trim().split('\n').at(-1)}` });
+    out.end(trouble && { error: `The scene could not be shown. ${gist(trouble.message)}` });
   }
 
   /**
@@ -801,11 +869,11 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
   // Work that other programs do for this video, in scripts of their own. They tell of it, and the queue menu shows it beside ours.
   const outside = new Map(), FORGOTTEN = 120e3; // a script that says nothing for this long has ended
   /** The part a script outside is drawing, as long as it keeps telling. */
-  const drawsOutside = (o) => (o?.state === 'drawing' && Date.now() - o.at < 90e3 ? o.part : undefined);
+  const drawsOutside = (o) => (['drawing', 'paused'].includes(o?.state) && Date.now() - o.at < 90e3 ? o.part : undefined);
   function tellOutside({ key, title, quality, state, why, done, of, left, starts, part }) {
-    if (!key) throw new Problem('outside <key> --title "what it is" [--state drawing|waiting|done]');
+    if (!key) throw new Problem('outside <key> --title "what it is" [--state drawing|waiting|paused|done]');
     const number = (n, what) => { if (n === undefined) return undefined; if (!(Number(n) >= 0)) throw new Problem(`--${what} is a number.`); return Number(n); };
-    if (state !== undefined && !['drawing', 'waiting', 'done'].includes(state)) throw new Problem('--state is drawing, waiting or done.');
+    if (state !== undefined && !['drawing', 'waiting', 'paused', 'done'].includes(state)) throw new Problem('--state is drawing, waiting, paused or done.');
     if (part) need(part);
     const before = drawsOutside(outside.get(key));
     if (state === 'done') outside.delete(key);
@@ -830,7 +898,14 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
       Object.assign(ours.find((r) => r.key === 'final'), { progress: info.progress, left: info.left, quiet: info.quiet });
       for (const r of ours) if (r.after?.key === 'final') r.after.progress = info.progress;
     }
-    const theirs = [...outside].map(([key, o]) => ({ key: `outside:${key}`, outside: true, what: o.title, quality: o.quality, work: o.state === 'waiting' ? 'waiting' : 'rendering', progress: o.of ? Math.min(1, (o.done ?? 0) / o.of) : 0, ...(o.of ? { done: o.done ?? 0, of: o.of } : {}), why: o.why, left: late(o.left, o) || undefined, starts: late(o.starts, o) || undefined }));
+    for (const r of ours) { // the frames of a grid are tasks of their own too
+      const grid = grids.get(r.key), waits = grid?.keys.filter((k) => S.shots[k]?.state === 'rendering');
+      if (!grid) continue;
+      const of = grid.keys.length, done = grid.keys.filter((k) => S.shots[k]?.state === 'done').length, rest = waits.map((k) => { const s = S.shots[k]; return pictureTime(s.clip, s.local, s.size, sortOf(offIn(S.clips[s.clip]), s.box)); });
+      Object.assign(r, { done, of, left: rest.includes(undefined) || rest.length === 0 ? undefined : Math.round((rest.reduce((n, ms) => n + ms, 0) - (rest[0] ?? 0)) / 1000 + (r.left ?? rest[0] / 1000)), progress: (done + r.progress) / of });
+    }
+    const yours = ours.find((r) => r.after?.yours)?.after ?? ours.filter((r) => r.work === 'rendering' && r.yours).map((r) => ({ key: r.key, what: r.what, progress: r.progress, yours: true }))[0]; // the picture the human waits for
+    const theirs = [...outside].map(([key, o]) => ({ key: `outside:${key}`, outside: true, what: o.title, quality: o.quality, work: { waiting: 'waiting', paused: 'paused' }[o.state] ?? 'rendering', ...(o.state === 'paused' && yours ? { after: yours } : {}), progress: o.of ? Math.min(1, (o.done ?? 0) / o.of) : 0, ...(o.of ? { done: o.done ?? 0, of: o.of } : {}), why: o.why, left: late(o.left, o) || undefined, starts: late(o.starts, o) || undefined }));
     const on = (r) => r.work === 'rendering';
     return [...ours.filter(on), ...theirs.filter(on), ...ours.filter((r) => !on(r)), ...theirs.filter((r) => !on(r))];
   }
@@ -905,15 +980,20 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     const near = (id) => trail(id)?.some((n) => n.id === p.node) || trail(p.node)?.some((n) => n.id === id);
     return [...jobs].some(([id, job]) => !job.sharpening && near(id)) || [...outside.values()].map(drawsOutside).some((part) => part && near(part));
   }
-  /** Where it stands, as the human sees it: draft, sent, read, work, render, done. One that was only handed over counts as sent, until the agent says that it read it. */
-  const stageOf = (p) => (p.state !== 'seen' ? p.state : p.renderAt || filming(p) ? 'render' : p.onAt ? 'work' : p.readAt ? 'read' : 'sent');
+  /** What the agent asked about a prompt and the human has not answered. */
+  const openAsk = (p) => { const q = p.asks?.at(-1); return q && q.answer === undefined ? q : undefined; };
+  /** An answer puts its prompt back among those to hand over, so one that is sent and has questions brings an answer. */
+  const bringsAnswer = (p) => p.state === 'sent' && !!p.asks?.length;
+  /** Where it stands, as the human sees it: draft, sent, read, ask, work, render, done. One that was only handed over counts as sent, until the agent says that it read it. */
+  const stageOf = (p) => (p.state !== 'seen' ? p.state : openAsk(p) ? 'ask' : p.renderAt || filming(p) ? 'render' : p.onAt ? 'work' : p.readAt ? 'read' : 'sent');
 
   const reach = (chain) => { const at = scopeOf(chain).at(-1); return at.id === 'video' ? 'the whole video' : `everything in "${at.id}"`; };
   const pct = (n) => `${Math.round(n * 100)}%`;
   const heardAt = (from, to = from + 1) => beds(S.timeline).filter((b) => b.start < to && b.end > from).map((b) => `  what was playing: ${b.file} at ${((Math.max(from, b.start) - b.start) / S.fps).toFixed(2)}s (on ${b.id})`);
   function describe(p) {
-    const lines = [`[${p.id}] ${p.where.join(' > ')}  (id: ${p.node})${{ read: '  read', work: '  being worked on', render: '  rendering' }[stageOf(p)] ?? ''}`];
-    if (p.edit) return [...lines, '  the human changed the spec here:', ...p.edit.map((c) => `  ${c.sign} ${c.text}`)].join('\n');
+    const lines = [`[${p.id}] ${p.where.join(' > ')}  (id: ${p.node})${{ read: '  read', ask: '  waiting for an answer', work: '  being worked on', render: '  rendering' }[stageOf(p)] ?? ''}`];
+    const talk = (p.asks ?? []).flatMap((q) => [`  you asked: "${q.q}"${q.choices ? ` (${q.choices.join(' | ')})` : ''}`, q.answer === undefined ? '  not answered' : `  they answered: "${q.answer}"`]);
+    if (p.edit) return [...lines, '  the human changed the spec here:', ...p.edit.map((c) => `  ${c.sign} ${c.text}`), ...talk].join('\n');
     const chain = trail(p.node);
     if (p.frame) {
       lines.push(`  frame ${p.frame.global} of the video = frame ${p.frame.local} (${(p.frame.local / S.fps).toFixed(3)}s) of clip "${p.frame.clip}"`);
@@ -931,8 +1011,7 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     } else lines.push(p.node === 'video' ? '  about the whole video' : chain && isDirection(chain) ? `  about this direction, which applies to ${reach(chain)}` : '  about this whole part');
     const s = !p.frame && !p.range && S.sounds[p.node];
     if (s) lines.push(`  its sound: ${s.files[s.take].file}${s.files.length > 1 ? ` (take ${s.take + 1} of ${s.files.length})` : ''}`);
-    lines.push(`  "${p.text}"`);
-    return lines.join('\n');
+    return [...lines, `  "${p.text}"`, ...talk].join('\n');
   }
 
   /** Hand everything sent so far to the waiting agent. */
@@ -940,10 +1019,11 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     if (!waiter) return;
     const sent = S.prompts.filter((p) => p.state === 'sent');
     if (!sent.length && !S.specSent) return;
-    const text = [];
-    if (sent.length) text.push(`${sent.length} prompt${sent.length > 1 ? 's' : ''} from the human:\n`, sent.map(describe).join('\n\n'));
+    const text = [], answers = sent.filter(bringsAnswer), fresh = sent.filter((p) => !bringsAnswer(p));
+    if (fresh.length) text.push(`${fresh.length} prompt${fresh.length > 1 ? 's' : ''} from the human:\n`, fresh.map(describe).join('\n\n'));
+    if (answers.length) text.push(`${fresh.length ? '\n' : ''}${answers.length} answer${answers.length > 1 ? 's' : ''} from the human to what you asked:\n`, answers.map(describe).join('\n\n'));
     if (S.specSent) text.push(`${sent.length ? '\n' : ''}The human edited the spec and wants it built:\n\n${showDiff(unread())}\n\nTo say how far you are with it: ${takeEdits(S.read, S.text).map((e) => `${e.id} (in ${e.node})`).join(', ')}`);
-    text.push('\nStart another wait now, then do these. The human sees where each one stands, so say it: read <id>... as soon as you have read them, on <id> when you or a subagent begins on it, rendering <id> while something outside of this app draws it, done <id> "what changed" when it is finished.');
+    text.push('\nStart another wait now, then do these. The human sees where each one stands, so say it: read <id>... as soon as you have read them, on <id> when you or a subagent begins on it, rendering <id> while something outside of this app draws it, done <id> "what changed" when it is finished. If something is really unclear and a wrong guess would cost much: ask <id> "question".');
     const { reply } = waiter;
     waiter = null;
     for (const p of sent) Object.assign(p, { state: 'seen', seenAt: Date.now() });
@@ -958,7 +1038,7 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
 
   function agentState() {
     const recent = Date.now() - lastSeen < 5 * 60e3;
-    const busy = [...jobs.values()].some((j) => !j.sharpening) || Object.keys(S.notes).length || S.prompts.some((p) => p.state === 'seen');
+    const busy = [...jobs.values()].some((j) => !j.sharpening) || Object.keys(S.notes).length || S.prompts.some((p) => p.state === 'seen' && !openAsk(p));
     if (waiter) return busy ? 'working' : 'ready';
     return recent ? 'working' : 'away';
   }
@@ -991,13 +1071,13 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
       if (job) { const { work: job_, ...rest } = job.info?.() ?? { work: 'waiting', progress: 0 }; if (!job.sharpening || job_ !== 'waiting') Object.assign(part, { job: job_, ...rest }); }
       if (rough(clip) && !part.direction) part.pass = PASSES[clip.pass];
       if (pace.has(n.id)) part.pace = pace.get(n.id);
-      if (clip && !part.direction) part.made = { ...clip.made, ...(clip.file ? { file: path.basename(clip.file), draws: !!clip.command } : { enough: clip.enough, pass: clip.pass, of: lastPass(clip), next: singly(clip) && clip.pass < 3 ? 3 : (clip.pass ?? 0) + 1 }), flies: flies(clip), sharpening: jobs.get(n.id)?.sharpening ? jobs.get(n.id).info?.() : undefined };
+      if (clip && !part.direction) part.made = { ...clip.made, ...(clip.file ? { file: path.basename(clip.file), draws: !!clip.command, rough: !!clip.rough || clip.made?.height < S.size[1] * 0.9 } : { enough: clip.enough, pass: clip.pass, of: lastPass(clip), next: singly(clip) && clip.pass < 3 ? 3 : (clip.pass ?? 0) + 1 }), flies: flies(clip), hides: clip.hides, sharpening: jobs.get(n.id)?.sharpening ? jobs.get(n.id).info?.() : undefined };
       if (S.errors[n.id]) part.error = gist(S.errors[n.id]);
       if (S.notes[n.id]) part.note = S.notes[n.id];
       parts.push(part);
     });
     return {
-      title: S.tree.text, spec: path.basename(spec), fps: S.fps, size: S.size, preview: S.preview, full: S.full ?? Math.min(...S.size), jobs: S.jobs, limit: S.limit, paused: !!S.paused, only: !!S.only, trouble: renders.trouble(), timeline, parts,
+      title: S.tree.text, spec: path.basename(spec), fps: S.fps, size: S.size, preview: S.preview, full: S.full ?? Math.min(...S.size), jobs: S.jobs, limit: S.limit, paused: !!S.paused, only: !!S.only, off: S.off ?? [], grid: S.grid ?? null, trouble: renders.trouble(), timeline, parts,
       prompts: S.prompts.map((p) => ({ ...p, stage: stageOf(p), still: p.frame || p.range ? `/still/${p.id}.png` : null })),
       specSent: S.specSent, agent: agentState(), final: finalNow(), shots: [...drawing.keys()].map((k) => S.shots[k]).filter(Boolean), queue: queueRows(), formats: able,
     };
@@ -1005,16 +1085,17 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
 
   // ---------------------------------------------------------------- agent commands
 
+  /** A prompt the agent may say something about. */
+  function openPrompt(id) {
+    const p = S.prompts.find((x) => x.id === id);
+    if (!p) throw new Problem(`No prompt called ${id}.`);
+    if (p.state === 'draft' || p.state === 'done') throw new Problem(`${id} ${p.state === 'done' ? 'is closed' : 'has not been sent yet'}.`);
+    return p;
+  }
   /** What the agent says about these, which the human sees at the prompt: read, on or rendering. */
   function tell(ids, what) {
     if (!ids.length) throw new Problem(`${what} <prompt>...`);
-    const all = ids.map((id) => {
-      const p = S.prompts.find((x) => x.id === id);
-      if (!p) throw new Problem(`No prompt called ${id}.`);
-      if (p.state === 'draft' || p.state === 'done') throw new Problem(`${id} ${p.state === 'done' ? 'is closed' : 'has not been sent yet'}.`);
-      return p;
-    });
-    const now = Date.now();
+    const all = ids.map(openPrompt), now = Date.now(), news = all.filter(bringsAnswer);
     for (const p of all) {
       if (p.state === 'sent') Object.assign(p, { state: 'seen', seenAt: now }); // taken without wait, which then leaves it out
       if (!p.onAt) p.readAt ??= now; // whoever begins on it has read it
@@ -1023,7 +1104,38 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
       if (what === 'rendering') p.renderAt ??= now; else delete p.renderAt; // it was drawn, and there is more to do
     }
     changed();
-    return 'ok';
+    return news.length ? `ok\n\nThe human has answered you meanwhile:\n\n${news.map(describe).join('\n\n')}` : 'ok'; // wait leaves it out now
+  }
+  /** An answer nobody has seen yet may change what comes next, so that comes first. */
+  function readFirst(p, what) {
+    if (!bringsAnswer(p)) return;
+    Object.assign(p, { state: 'seen', seenAt: Date.now() });
+    changed();
+    throw new Problem(`Not ${what}, as the human has answered you meanwhile:\n\n${describe(p)}\n\nIf it is still right after reading that, say it again.`);
+  }
+  /** Ask the human about a prompt. It waits for them there, and nothing else waits for it. */
+  function ask([id, ...words], { choices }) {
+    const text = words.join(' ').trim(), pick = choices === undefined ? undefined : [...new Set(String(choices).split('|').map((c) => c.trim()).filter(Boolean))];
+    if (!id || !text) throw new Problem('ask <prompt> "question" [--choices "A|B|C"]');
+    if (pick && pick.length < 2) throw new Problem('Give at least two choices, such as --choices "A|B", or none.');
+    const p = openPrompt(id), now = Date.now(), before = openAsk(p);
+    readFirst(p, 'asked');
+    if (p.state === 'sent') Object.assign(p, { state: 'seen', seenAt: now });
+    p.readAt ??= now;
+    p.asks = [...(p.asks ?? []).filter((q) => q !== before), { q: text, ...(pick ? { choices: pick } : {}), at: now }];
+    changed();
+    return `Asked${before ? ', in place of your question that was still open' : ''}. The answer comes through wait. Go on with everything else.`;
+  }
+  /** The human answers. The prompt goes to the agent again with it, through the same stages. */
+  function answer({ id, at, text }) {
+    const p = S.prompts.find((x) => x.id === id), q = p?.state === 'seen' && openAsk(p), words = String(text ?? '').trim();
+    if (!q) throw new Problem('That question is not open any more.');
+    if (q.at !== at) throw new Problem('The agent asks something else now.');
+    if (!words) throw new Problem('Write an answer first.');
+    Object.assign(q, { answer: words, answeredAt: Date.now() });
+    Object.assign(p, { state: 'sent', seenAt: undefined, readAt: undefined, onAt: undefined, renderAt: undefined });
+    changed();
+    setTimeout(deliver, 60);
   }
 
   const cli = {
@@ -1045,7 +1157,9 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
       if (open.length) out.push('', 'Prompts you have picked up but not closed:', '', open.map(describe).join('\n\n'));
       const pending = open.filter((p) => stageOf(p) === 'sent').map((p) => p.id);
       if (pending.length) out.push('', `Handed over, but not confirmed as read, so the human still sees them as pending: ${pending.join(', ')}. Once you have read them: read ${pending.join(' ')}`);
-      const sent = S.prompts.filter((p) => p.state === 'sent').length;
+      const asked = open.filter(openAsk), answers = S.prompts.filter(bringsAnswer), sent = S.prompts.filter((p) => p.state === 'sent').length - answers.length;
+      if (asked.length) out.push('', 'You asked, and the human has not answered yet. Go on with everything else:', ...asked.map((p) => `  ${p.id}: "${openAsk(p).q}"`));
+      if (answers.length) out.push('', 'The human has answered, and you have not read it yet:', '', answers.map(describe).join('\n\n'), '', `Run wait to get ${answers.length > 1 ? 'them' : 'it'}, or: read ${answers.map((p) => p.id).join(' ')}`);
       if (sent) out.push('', `${sent} more sent. Run wait to get them.`);
       const known = S.specSent ? S.text : S.settled, news = diff(S.read, known), typing = diff(known, S.text);
       if (news.length) out.push('', 'Spec changed since your last sync:', showDiff(news));
@@ -1073,9 +1187,9 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
       need(id);
       if (!command?.length) {
         if (!S.clips[id]) throw new Problem(`"${id}" has no kept command yet. Give one after --`);
-        return render(id, { ...keep(id), ...(marks.length ? { marks: marksFor(id, marks) } : {}) }, undefined, how);
+        return render(id, { ...keep(id), ...hideable(options?.['can-hide'], S.clips[id].command), ...(marks.length ? { marks: marksFor(id, marks) } : {}) }, undefined, how);
       }
-      return render(id, { command: kept(command), cwd, marks: marksFor(id, marks) }, undefined, how);
+      return render(id, { command: kept(command), cwd, ...hideable(options?.['can-hide'], command), marks: marksFor(id, marks) }, undefined, how);
     },
     /** Any other heavy work, such as a test picture: in the same queue, under the same limit. */
     async run({ command, cwd, gone }) {
@@ -1103,11 +1217,11 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     },
     pause() { settings({ paused: true }); return 'Everything that renders is held where it is. Go on with: resume'; },
     resume() { settings({ paused: false }); return 'Rendering goes on.'; },
-    use({ args: [id, file], command, marks, cwd }) {
-      if (!file) throw new Problem('use <id> <file> [-- <command>]');
+    use({ args: [id, file], command, marks, cwd, options = {} }) {
+      if (!file) throw new Problem('use <id> <file> [--rough] [-- <command>]');
       const full = path.resolve(cwd, file);
       if (!fs.existsSync(full)) throw new Problem(`No file at ${full}`);
-      return render(id, { file: full, ...(command?.length ? { command: kept(command), cwd } : {}), marks: marksFor(id, marks) });
+      return render(id, { file: full, ...(options.rough ? { rough: true } : {}), ...(command?.length ? { command: kept(command), cwd } : {}), ...hideable(options['can-hide'], command), marks: marksFor(id, marks) });
     },
     async drop({ args: [id] }) {
       need(id);
@@ -1177,6 +1291,7 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
       return changes.length ? `Read. If any of this is not yours, the human wrote it; build it too:\n${showDiff(changes)}${theirs.length ? `\n\nTo say how far you are with it (read, on, done): ${theirs.map((e) => `${e.id} (in ${e.node})`).join(', ')}` : ''}` : 'The spec has not changed since your last sync.';
     },
     read: ({ args }) => tell(args, 'read'),
+    ask: ({ args, options = {} }) => ask(args, options),
     /** Somebody begins on these. */
     on: ({ args }) => tell(args, 'on'),
     /** It is being drawn by something this app does not know. What it renders itself shows without this. */
@@ -1184,6 +1299,7 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     done({ args: [id, ...words] }) {
       const p = S.prompts.find((x) => x.id === id);
       if (!p) throw new Problem(`No prompt called ${id}.`);
+      readFirst(p, 'closed');
       if (!p.onAt) p.readAt ??= Date.now();
       Object.assign(p, { state: 'done', reply: words.join(' '), doneAt: Date.now() });
       delete S.notes[p.node]; // what the agent said it was doing there
@@ -1203,7 +1319,7 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     if (!JSON.stringify(command).includes('{out}')) throw new Problem('The command must write its video to {out}. In PowerShell, quote it: "{out}"');
     return command;
   };
-  const keep = (id) => { const { command, file, cwd, marks } = S.clips[id]; return { command, file, cwd, marks }; };
+  const keep = (id) => { const { command, file, cwd, marks, hides, rough: called } = S.clips[id]; return { command, file, cwd, marks, hides, ...(called ? { rough: called } : {}) }; };
 
   // ---------------------------------------------------------------- http
 
@@ -1243,7 +1359,10 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
     if (!here.includes(req.headers.host) || (req.headers.origin && !here.some((h) => req.headers.origin === `http://${h}`))) { res.writeHead(403).end(); return; }
     const url = new URL(req.url, 'http://x');
     const [, top, ...rest] = url.pathname.split('/').map(decodeURIComponent);
-    const json = (data, code = 200) => res.writeHead(code, { 'content-type': 'application/json' }).end(JSON.stringify(data));
+    const json = (data, code = 200) => {
+      if (queued) save(); // on disk before anyone hears that it is done, so that a restart right after loses nothing
+      return res.writeHead(code, { 'content-type': 'application/json' }).end(JSON.stringify(data));
+    };
     try {
       if (req.method === 'GET' || req.method === 'HEAD') {
         if (!top) return sendFile(req, res, path.join(UI, 'index.html'));
@@ -1292,6 +1411,7 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
         return json({});
       }
       if (top === 'spec') return json(editSpec(req.method === 'DELETE' ? { base: S.text, text: S.settled } : body));
+      if (top === 'answer') { answer(body); return json({}); }
       if (top === 'send') { sendPrompts(body.ids, body.spec); return json({}); }
       if (top === 'take') {
         const s = S.sounds[body.id];
@@ -1302,6 +1422,7 @@ export async function serve({ spec, port = 4747, browser = true, ...flags }) {
       }
       if (top === 'final') { final({ ...body, human: true }).catch(() => {}); return json({}); }
       if (top === 'frame') return json(shoot(body));
+      if (top === 'grid') return json(gridOf(body));
       if (top === 'queue') {
         const there = body.do === 'front' ? renders.front(body.key) : body.do === 'stop' && renders.stop(body.key);
         if (!there) throw new Problem('That one is not in the queue any more.');

@@ -231,3 +231,19 @@ test('the list says what goes when, what waits for what, and no time it cannot k
   assert.deepEqual(list().slice(0, 2), [['Film', 'rendering', undefined, undefined, undefined], ['One', 'paused', 'Film', 0, undefined]], 'one row for all of a video');
   assert.equal(b.q.stop('final'), true);
 });
+
+test('the frames of a grid go in their order, after a single picture and before everything else', async () => {
+  const b = bench(), cell = (order) => ({ rank: RANK.frame, human: true, cell: true, order });
+  b.add('sharper', sharpen('a', 2));
+  b.add('mine', { rank: RANK.final, human: true });
+  for (const n of [0, 1, 2]) b.add(`cell${n}`, cell(n));
+  assert.deepEqual(b.is(), { sharper: 'paused', mine: 'paused', cell0: 'rendering', cell1: 'waiting', cell2: 'waiting' });
+  b.add('single', { rank: RANK.frame, human: true });
+  assert.deepEqual([b.is().cell0, b.is().single], ['paused', 'rendering']);
+  b.jobs.cell2.task.ask({ key: 'other' }); // the human looks at this one alone now
+  b.jobs.single.finish();
+  await nap();
+  assert.deepEqual([b.is().cell0, b.is().cell2, b.q.list()[0].key], ['paused', 'rendering', 'other']);
+  for (const name of ['cell2', 'cell0', 'cell1']) { b.jobs[name].finish(); await nap(); }
+  assert.deepEqual([b.jobs.cell0.starts, b.log.filter((n) => /cell/.test(n)), b.is().mine], [1, ['cell0', 'cell2', 'cell1'], 'rendering']);
+});

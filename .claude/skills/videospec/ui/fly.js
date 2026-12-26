@@ -3,7 +3,7 @@ import { warp } from '/warp.js';
 
 const KEYS = { w: [0, 0, 1], s: [0, 0, -1], a: [-1, 0, 0], d: [1, 0, 0], e: [0, 1, 0], q: [0, -1, 0], arrowup: [0, 0, 1], arrowdown: [0, 0, -1], arrowleft: [-1, 0, 0], arrowright: [1, 0, 0] };
 const PACE = 1.2, HURRY = 4; // metres a second, and how many times that with Shift
-const page = Math.random().toString(36).slice(2); // so that two open pages do not steer each other
+export const page = Math.random().toString(36).slice(2); // so that two open pages do not steer each other
 const make = (tag, props) => Object.assign(document.createElement(tag), props);
 
 /** Pictures of `at` as they come: `each(head, bytes)`, until `signal` stops it. Throws what went wrong. */
@@ -171,11 +171,16 @@ export function stills({ screen, changed }) {
   };
 }
 
-/** One boxed area of the moment `at` as large as it fits: enlarged from `source`, a video or a picture, at once, then drawn anew, sharper and sharper. */
-export function closeup({ screen, source, called = 'the preview', box, at, ended }) {
-  const canvas = make('canvas', { id: 'closeup', title: 'Click to go back' }), words = make('p', { id: 'live-words' }), stop = new AbortController(), g = canvas.getContext('2d');
-  let over = false;
-  const say = (text) => { words.textContent = text; };
+/**
+ * One boxed area as large as it fits: enlarged from `source`, a video or a picture, at once. With `at`, a moment of a part
+ * that can be drawn live, it is then drawn anew here, sharper and sharper. Without, whoever opened it has better pictures
+ * to `show`, and to `say` how that goes; with `again` there is a button to try once more. `less` says what is switched off in it.
+ */
+export function closeup({ screen, source, box, at, less = '', again, ended }) {
+  const canvas = make('canvas', { id: 'closeup', title: 'Click to go back' }), text = make('span'), retry = make('button', { type: 'button', textContent: 'Try again', hidden: true }), words = make('p', { id: 'live-words' }), stop = new AbortController(), g = canvas.getContext('2d');
+  let over = false, begun = false;
+  words.append(text, retry);
+  const say = (what, again) => { if (text.textContent !== what) text.textContent = what; retry.hidden = !again; retry.onclick = again ?? null; };
   const end = () => {
     if (over) return;
     over = true;
@@ -185,24 +190,28 @@ export function closeup({ screen, source, called = 'the preview', box, at, ended
     screen.classList.remove('live');
     ended();
   };
-  const wide = source.videoWidth ?? source.naturalWidth, high = source.videoHeight ?? source.naturalHeight, from = [box.x * wide, box.y * high, Math.max(1, box.w * wide), Math.max(1, box.h * high)], k = Math.min(1600 / from[2], 1000 / from[3]);
-  Object.assign(canvas, { width: Math.round(from[2] * k), height: Math.round(from[3] * k) });
-  g.imageSmoothingQuality = 'high';
-  g.drawImage(source, ...from, 0, 0, canvas.width, canvas.height);
+  /** Draw `part` of a picture or video, all of its pixels there. */
+  const show = (image, part = { x: 0, y: 0, w: 1, h: 1 }) => {
+    const wide = image.videoWidth ?? image.naturalWidth, high = image.videoHeight ?? image.naturalHeight, from = [part.x * wide, part.y * high, Math.max(1, part.w * wide), Math.max(1, part.h * high)], k = Math.min(1600 / from[2], 1000 / from[3]);
+    Object.assign(canvas, { width: Math.round(from[2] * k), height: Math.round(from[3] * k) });
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(image, ...from, 0, 0, canvas.width, canvas.height);
+  };
+  show(source, box);
   screen.append(canvas, words);
   screen.classList.add('live');
   const mine = { signal: stop.signal };
   canvas.addEventListener('pointerdown', (e) => { e.stopPropagation(); e.preventDefault(); }, mine);
   canvas.addEventListener('click', end, mine);
+  retry.addEventListener('pointerdown', (e) => e.stopPropagation(), mine); // or it would begin a new box
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !document.querySelector('dialog[open], :popover-open')) { e.preventDefault(); e.stopImmediatePropagation(); document.activeElement?.blur(); end(); } }, { ...mine, capture: true });
-  if (!at) say(`Enlarged from ${called}. Esc goes back`);
-  else {
-    say('Enlarged from the preview. A sharp one is on its way. Esc goes back');
+  if (at) {
     watch({ ...at, box: [box.x, box.y, box.w, box.h] }, stop.signal, (head, bytes) => {
+      begun = true;
       if (canvas.width !== head.width || canvas.height !== head.height) Object.assign(canvas, { width: head.width, height: head.height });
       g.putImageData(new ImageData(new Uint8ClampedArray(bytes.subarray(0, head.width * head.height * 4)), head.width, head.height), 0, 0);
-      say(head.samples < head.of ? `Sharpening ${Math.round((100 * head.samples) / head.of)}%. Esc goes back` : 'Full quality. Esc goes back');
-    }).catch((e) => { if (!over) say(`Enlarged from the preview. ${reason(e)}`); });
+      say(head.samples < head.of ? `Sharpening ${Math.round((100 * head.samples) / head.of)}%${less}. Esc goes back` : `Full quality${less}. Esc goes back`);
+    }).catch((e) => { if (over) return; begun = true; say(`${reason(e)} This is the preview.`, () => { end(); again(); }); });
   }
-  return { end };
+  return { end, say, show, begun: () => begun };
 }
