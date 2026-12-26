@@ -2,6 +2,10 @@
 
 Spec-driven video. You write what you want in a markdown file. An AI agent builds the video from it, and you steer by watching and saying what should change.
 
+![The app: a robot setting a breakfast table in the preview, the spec with prompts beside it, the timeline and the prompt box below](docs/app.webp)
+
+*A film in the making: the picture, the spec with prompts under its lines, and the timeline.*
+
 - **You** own the spec and the taste.
 - **The agent** is the build system. It decides how to model, light, animate and render everything.
 - **The app** sits between you: it shows the video coming together and carries your prompts to the agent.
@@ -61,12 +65,27 @@ Headings then nested lists is a good default, but one sentence is a valid spec. 
 The timeline appears once the agent has worked out which parts of your spec are scenes, and the player once there is video. Until then the spec is the page.
 
 - **Picture**: plays straight through every part, and carries on by itself when the next one arrives. Drag on it to box an area: in a 3D scene whose command can do it, that area opens large and sharp while you write about it.
+
+  ![A yellow box around a robot hand opening an egg over a pan, and a prompt about it in the box at the bottom](docs/box.webp)
+
+  *An area of one frame, boxed, and a prompt about what is in it.*
+
 - **Timeline**: the film, and your spec laid out under it, so every line sits under its own frames. It scrolls and zooms, and follows along as it plays. Fold a section to make it one small block, which keeps a long film easy to see. Sounds lie underneath, and where the agent offers a few takes you pick one there.
 - **Prompts**: the box at the bottom shows what your prompt is about, with a picture of it. That is the exact frame you are on, unless you pick something wider next to it: the part it is in, or any level up to the whole video. Shift + click two places on the timeline to write about the time between them. *Save for later* (Enter) keeps it until you press *Send* above the box or at the spec, which sends all you saved at once. *Send now* sends just this one. Every prompt says where it stands: ○ pending until the agent says that it read it, 👀 read, 🛠️ being worked on, 🎬 rendering, ✅ done, with what was done. *Not right yet* there puts it back in the box.
+
+  <img src="docs/notes.webp" width="540" alt="Five prompts under the lines of the spec: one being worked on, one done with what was done, one rendering, one read and one pending">
+
+  *Where each prompt stands, under the line it is about.*
+
 - **Spec**: the markdown file itself, on the right. Write in it, or write a prompt and let the agent do it. What you type is saved as you go and shows as a diff until you send it, and the agent gets only that diff. The pencil on a line starts a prompt about it. Your prompts sit under the lines they are about, with what the agent did. Editing the file in any other editor works too.
 - **Render**: full quality, for the whole video, one part or a time range. It says about how long that takes on your computer. Pick the kind of file (MP4, H.265, WebM, ProRes, GIF or PNG images), the size, the frame rate, and how good it looks or a file size to stay under. It opens in the app when it is done. It repeats the commands the agent used, so it does not need the agent, and a higher frame rate is real new frames.
 - **The eye**: this frame at full quality, drawn over the picture. It is quick when the part's command can make a single frame, and you watch it sharpen. If not, the whole part has to render, and the app says so. Click again, press Esc, play or move on to go back. A frame drawn before shows at once, and a right click saves it.
 - **Queue**: the button at the top names what is rendering. Click it for everything that is and will be: how far, at what quality, what waits for what and about when it starts. Move one to the front or stop it there. What you ask for always goes before what runs by itself.
+
+  ![The queue menu: a frame is drawn at full quality, and two parts and a Full HD render are held for it](docs/queue.webp)
+
+  *A frame at full quality goes first, and the rest is held for it.*
+
 - **Fly through**: in such a scene, press **F**, or the button beside the playback controls, to move the camera through that moment yourself, drawn live. The picture sharpens when you stand still. Other renders wait meanwhile.
 - **Rough first**: a part shows up rough within seconds and then keeps getting better by itself, from the frame you are on outwards. The part you are looking at is always next, and a frame you pause on gets as good as a finished one. Press **I** to see how good the frame on screen is and what it was rendered with.
 - **Settings**: preview quality, full quality, how much of the graphics card rendering may use (so you can play a game meanwhile), and how many parts render at once. **Pause rendering** is there too: it holds everything where it is, and nothing is lost.
@@ -106,3 +125,5 @@ Working files go in `.videospec/` next to the spec, and finished videos in `rend
 ## License
 
 [MIT](LICENSE)
+
+The pictures show a film made with videospec. The city outside its windows is made from [Singapore river at River Valley](https://commons.wikimedia.org/wiki/File:Singapore_river_at_River_Valley._Facing_South.jpg) by Bob Tan, and the toast from [Toast bread slice](https://commons.wikimedia.org/wiki/File:Toast_bread_slice.jpg) by Gnu-Bricoleur, both changed and under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
